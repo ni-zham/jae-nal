@@ -27,6 +27,9 @@ public final class NativeTerminal {
      */
     public static native int nativeWrite(long sessionId, byte[] data);
 
+    /** Scrolls the viewport. Positive goes back in history, 0 jumps to live. */
+    public static native void nativeScroll(long sessionId, int lines);
+
     /** Propagates a new grid size to the PTY (SIGWINCH). */
     public static native void nativeResize(long sessionId, int cols, int rows);
 

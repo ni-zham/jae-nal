@@ -86,6 +86,20 @@ pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeResize<'l>(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeScroll<'l>(
+    _env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: jlong,
+    lines: jint,
+) {
+    if lines == 0 {
+        session::scroll_to_bottom(id);
+    } else {
+        session::scroll(id, lines);
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativePoll<'l>(
     _env: JNIEnv<'l>,
     _class: JClass<'l>,

@@ -4,9 +4,11 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -16,6 +18,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
@@ -33,6 +36,7 @@ fun TerminalScreen(
     snapshot: TerminalSnapshot?,
     modifier: Modifier = Modifier,
     onGridSize: (cols: Int, rows: Int) -> Unit,
+    onScroll: (Int) -> Unit = {},
 ) {
     val density = LocalDensity.current
     val textPx = with(density) { FONT_SIZE.sp.toPx() }
@@ -55,6 +59,7 @@ fun TerminalScreen(
     }
 
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
+    var dragAccumulator by remember { mutableFloatStateOf(0f) }
 
     val cols = if (cellWidth > 0f) (viewSize.width / cellWidth).toInt() else 0
     val rows = if (cellHeight > 0f) (viewSize.height / cellHeight).toInt() else 0
@@ -67,7 +72,18 @@ fun TerminalScreen(
         modifier = modifier
             .background(Color(SURFACE))
             .clipToBounds()
-            .onSizeChanged { viewSize = it },
+            .onSizeChanged { viewSize = it }
+            .pointerInput(cellHeight) {
+                if (cellHeight <= 0f) return@pointerInput
+                detectVerticalDragGestures { _, dragAmount ->
+                    dragAccumulator += dragAmount
+                    val lines = (dragAccumulator / cellHeight).toInt()
+                    if (lines != 0) {
+                        dragAccumulator -= lines * cellHeight
+                        onScroll(lines)
+                    }
+                }
+            },
     ) {
         val snap = snapshot ?: return@Canvas
         val drawCols = minOf(cols, snap.cols)

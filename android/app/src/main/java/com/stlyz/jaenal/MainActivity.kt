@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,9 +13,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -42,6 +46,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 
@@ -92,7 +97,9 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
                 snapshot = snapshot,
                 modifier = Modifier.fillMaxSize(),
                 onGridSize = vm::onGridSize,
+                onScroll = vm::scroll,
             )
+            ScrollBackChip(offset = snapshot?.scrollOffset ?: 0, onClick = vm::scrollToBottom)
             if (exited) {
                 ExitedOverlay(onRestart = vm::restart)
             }
@@ -128,6 +135,25 @@ private fun handleHardwareKey(event: KeyEvent, emit: (String) -> Unit): Boolean 
     } ?: return false
     emit(sequence)
     return true
+}
+
+@Composable
+private fun ScrollBackChip(offset: Int, onClick: () -> Unit) {
+    if (offset <= 0) return
+    Box(modifier = Modifier.fillMaxSize()) {
+        Text(
+            text = "\u2191 $offset baris \u00b7 kembali ke bawah",
+            color = Color(0xFF101014),
+            fontSize = 11.sp,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(8.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF86E8DE))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
 }
 
 @Composable

@@ -106,8 +106,36 @@ pub fn get(id: i64) -> Option<Arc<Session>> {
 
 pub fn write(id: i64, data: &[u8]) -> Result<(), String> {
     let session = get(id).ok_or_else(|| "no such session".to_string())?;
+    {
+        // Typing always returns the viewport to the live screen.
+        let mut screen = session.screen.lock().unwrap();
+        screen.scroll_to_bottom();
+    }
+    session.dirty.store(true, Ordering::SeqCst);
     let mut pty = session.pty.lock().unwrap();
     pty.write_all(data).map_err(|e| e.to_string())
+}
+
+/// Moves the viewport through scrollback. Positive goes back in time.
+pub fn scroll(id: i64, lines: i32) {
+    if let Some(session) = get(id) {
+        {
+            let mut screen = session.screen.lock().unwrap();
+            screen.scroll_by(lines);
+        }
+        session.dirty.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Jumps back to the live screen.
+pub fn scroll_to_bottom(id: i64) {
+    if let Some(session) = get(id) {
+        {
+            let mut screen = session.screen.lock().unwrap();
+            screen.scroll_to_bottom();
+        }
+        session.dirty.store(true, Ordering::SeqCst);
+    }
 }
 
 pub fn resize(id: i64, cols: u16, rows: u16) {

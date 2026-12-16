@@ -57,6 +57,24 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Positive `delta` scrolls back into history. */
+    fun scroll(delta: Int) {
+        if (delta == 0) return
+        val id = sessionId
+        if (id == 0L) return
+        viewModelScope.launch(ptyDispatcher) {
+            NativeTerminal.nativeScroll(id, delta)
+        }
+    }
+
+    fun scrollToBottom() {
+        val id = sessionId
+        if (id == 0L) return
+        viewModelScope.launch(ptyDispatcher) {
+            NativeTerminal.nativeScroll(id, 0)
+        }
+    }
+
     fun restart() {
         val cols = if (lastCols > 0) lastCols else 80
         val rows = if (lastRows > 0) lastRows else 24

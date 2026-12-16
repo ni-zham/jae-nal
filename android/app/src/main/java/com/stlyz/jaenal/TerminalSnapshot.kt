@@ -3,7 +3,9 @@ package com.stlyz.jaenal
 /**
  * Immutable view of one screen update coming from the Rust core.
  *
- * Layout of [data]: 5 header ints then 4 ints per cell (codepoint, fg, bg, attr).
+ * Layout of [data]: 7 header ints then 4 ints per cell (codepoint, fg, bg, attr).
+ * Cells already account for the scrollback offset, so the renderer just draws
+ * whatever it is given.
  */
 class TerminalSnapshot private constructor(
     val cols: Int,
@@ -11,6 +13,8 @@ class TerminalSnapshot private constructor(
     val cursorVisible: Boolean,
     val cursorX: Int,
     val cursorY: Int,
+    val scrollOffset: Int,
+    val historySize: Int,
     private val data: IntArray,
 ) {
 
@@ -29,7 +33,7 @@ class TerminalSnapshot private constructor(
     private fun index(x: Int, y: Int): Int = (y * cols + x) * 4
 
     companion object {
-        private const val HEADER = 5
+        private const val HEADER = 7
         private val OPAQUE = 0xFF000000.toInt()
 
         const val ATTR_REVERSE = 16
@@ -46,6 +50,8 @@ class TerminalSnapshot private constructor(
                 cursorVisible = raw[2] != 0,
                 cursorX = raw[3],
                 cursorY = raw[4],
+                scrollOffset = raw[5],
+                historySize = raw[6],
                 data = raw,
             )
         }

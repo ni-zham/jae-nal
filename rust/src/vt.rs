@@ -1,8 +1,10 @@
-//! Minimal VT100/xterm screen model.
+//! VT100/xterm screen model.
 //!
 //! Scope: enough of the escape-sequence language for an interactive shell
-//! (bash/zsh readline, mksh, vim in simple mode, htop-lite). No scrollback,
-//! no alternate screen, no mouse reporting yet. Those are the next TODOs.
+//! (mksh/bash readline, vim, less, htop): scrollback history, alternate
+//! screen, SGR colour, cursor control. No mouse reporting yet.
+
+use std::collections::VecDeque;
 
 pub const DEFAULT_FG: u32 = 0x00D4_D4D4;
 pub const DEFAULT_BG: u32 = 0x0010_1014;
@@ -14,6 +16,7 @@ pub const ATTR_UNDERLINE: u8 = 1 << 3;
 pub const ATTR_REVERSE: u8 = 1 << 4;
 
 const MAX_PARAMS: usize = 16;
+const HISTORY_LIMIT: usize = 2000;
 
 #[derive(Clone, Copy)]
 pub struct Cell {
@@ -44,6 +47,15 @@ enum State {
     Charset,
 }
 
+/// Primary buffer parked while the alternate screen is active.
+struct SavedBuffer {
+    cells: Vec<Cell>,
+    cx: usize,
+    cy: usize,
+    scroll_top: usize,
+    scroll_bot: usize,
+}
+
 pub struct Screen {
     pub cols: usize,
     pub rows: usize,
@@ -66,6 +78,11 @@ pub struct Screen {
     cur_bg: u32,
     cur_attr: u8,
     utf8: Vec<u8>,
+
+    history: VecDeque<Vec<Cell>>,
+    scroll_offset: usize,
+    alt_active: bool,
+    saved_buffer: Option<SavedBuffer>,
 }
 
 impl Screen {
@@ -94,30 +111,88 @@ impl Screen {
             cur_bg: DEFAULT_BG,
             cur_attr: 0,
             utf8: Vec::with_capacity(4),
+            history: VecDeque::new(),
+            scroll_offset: 0,
+            alt_active: false,
+            saved_buffer: None,
         };
         s.hard_reset();
         s
     }
 
     pub fn cursor(&self) -> (usize, usize, bool) {
-        (self.cx, self.cy, self.cursor_visible)
+        (self.cx, self.cy, self.cursor_visible && self.scroll_offset == 0)
     }
 
-    /// Serialize the grid for the UI layer.
+    pub fn scroll_offset(&self) -> usize {
+        self.scroll_offset
+    }
+
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    pub fn is_alt_screen(&self) -> bool {
+        self.alt_active
+    }
+
+    /// Positive `lines` moves back into history, negative returns to the live
+    /// screen. Clamped to the available history.
+    pub fn scroll_by(&mut self, lines: i32) {
+        let max = self.history.len();
+        let next = if lines >= 0 {
+            (self.scroll_offset + lines as usize).min(max)
+        } else {
+            self.scroll_offset.saturating_sub((-lines) as usize)
+        };
+        self.scroll_offset = next;
+    }
+
+    pub fn scroll_to_bottom(&mut self) {
+        self.scroll_offset = 0;
+    }
+
+    /// Serialize the viewport for the UI layer.
     ///
-    /// Layout: [cols, rows, cursor_visible, cursor_x, cursor_y,
-    ///          (codepoint, fg, bg, attr) * cols * rows]
+    /// Layout: `[cols, rows, cursor_visible, cursor_x, cursor_y,
+    /// scroll_offset, history_len, (codepoint, fg, bg, attr) * cols * rows]`
     pub fn export(&self, out: &mut Vec<i32>) {
+        let (cx, cy, visible) = self.cursor();
         out.push(self.cols as i32);
         out.push(self.rows as i32);
-        out.push(if self.cursor_visible { 1 } else { 0 });
-        out.push(self.cx as i32);
-        out.push(self.cy as i32);
-        for c in &self.cells {
-            out.push(c.ch as u32 as i32);
-            out.push(c.fg as i32);
-            out.push(c.bg as i32);
-            out.push(c.attr as i32);
+        out.push(if visible { 1 } else { 0 });
+        out.push(cx as i32);
+        out.push(cy as i32);
+        out.push(self.scroll_offset as i32);
+        out.push(self.history.len() as i32);
+
+        for y in 0..self.rows {
+            for x in 0..self.cols {
+                let cell = self.visible_cell(x, y);
+                out.push(cell.ch as u32 as i32);
+                out.push(cell.fg as i32);
+                out.push(cell.bg as i32);
+                out.push(cell.attr as i32);
+            }
+        }
+    }
+
+    fn visible_cell(&self, x: usize, y: usize) -> Cell {
+        let start = self.history.len().saturating_sub(self.scroll_offset);
+        let absolute = start + y;
+        if absolute < self.history.len() {
+            self.history
+                .get(absolute)
+                .and_then(|row| row.get(x))
+                .copied()
+                .unwrap_or(Cell::blank(DEFAULT_BG))
+        } else {
+            let gy = absolute - self.history.len();
+            if gy < self.rows {
+                self.cells[gy * self.cols + x]
+            } else {
+                Cell::blank(DEFAULT_BG)
+            }
         }
     }
 
@@ -136,12 +211,31 @@ impl Screen {
             }
         }
         self.cells = cells;
+
+        for row in self.history.iter_mut() {
+            row.resize(cols, Cell::blank(DEFAULT_BG));
+        }
+        if let Some(saved) = self.saved_buffer.as_mut() {
+            let mut resized = vec![Cell::blank(DEFAULT_BG); cols * rows];
+            let c = cols.min(self.cols);
+            let r = rows.min(self.rows);
+            for y in 0..r {
+                for x in 0..c {
+                    resized[y * cols + x] = saved.cells[y * self.cols + x];
+                }
+            }
+            saved.cells = resized;
+            saved.cx = saved.cx.min(cols - 1);
+            saved.cy = saved.cy.min(rows - 1);
+        }
+
         self.cols = cols;
         self.rows = rows;
         self.scroll_top = 0;
         self.scroll_bot = rows - 1;
         self.cx = self.cx.min(cols - 1);
         self.cy = self.cy.min(rows - 1);
+        self.scroll_offset = 0;
         self.wrap_pending = false;
     }
 
@@ -389,18 +483,82 @@ impl Screen {
                 self.cy = self.saved_cy.min(self.rows - 1);
             }
             b'm' => self.sgr(n),
-            b'h' | b'l' => {
-                if self.private == b'?' {
-                    let on = cmd == b'h';
-                    for i in 0..n {
-                        if params[i] == 25 {
-                            self.cursor_visible = on;
-                        }
-                    }
-                }
-            }
+            b'h' => self.set_modes(n, true),
+            b'l' => self.set_modes(n, false),
             _ => {}
         }
+        self.wrap_pending = false;
+    }
+
+    fn set_modes(&mut self, n: usize, on: bool) {
+        if self.private != b'?' {
+            return;
+        }
+        for i in 0..n {
+            match self.params[i] {
+                25 => self.cursor_visible = on,
+                47 | 1047 | 1049 => {
+                    if on {
+                        self.enter_alt();
+                    } else {
+                        self.exit_alt();
+                    }
+                }
+                1048 => {
+                    if on {
+                        self.saved_cx = self.cx;
+                        self.saved_cy = self.cy;
+                    } else {
+                        self.cx = self.saved_cx.min(self.cols - 1);
+                        self.cy = self.saved_cy.min(self.rows - 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn enter_alt(&mut self) {
+        if self.alt_active {
+            return;
+        }
+        let saved = SavedBuffer {
+            cells: std::mem::replace(
+                &mut self.cells,
+                vec![Cell::blank(DEFAULT_BG); self.cols * self.rows],
+            ),
+            cx: self.cx,
+            cy: self.cy,
+            scroll_top: self.scroll_top,
+            scroll_bot: self.scroll_bot,
+        };
+        self.saved_buffer = Some(saved);
+        self.alt_active = true;
+        self.cx = 0;
+        self.cy = 0;
+        self.scroll_top = 0;
+        self.scroll_bot = self.rows - 1;
+        self.wrap_pending = false;
+        self.scroll_offset = 0;
+    }
+
+    fn exit_alt(&mut self) {
+        if !self.alt_active {
+            return;
+        }
+        if let Some(saved) = self.saved_buffer.take() {
+            self.cells = saved.cells;
+            self.cx = saved.cx.min(self.cols - 1);
+            self.cy = saved.cy.min(self.rows - 1);
+            self.scroll_top = saved.scroll_top.min(self.rows - 1);
+            self.scroll_bot = saved.scroll_bot.min(self.rows - 1);
+            if self.scroll_top >= self.scroll_bot {
+                self.scroll_top = 0;
+                self.scroll_bot = self.rows - 1;
+            }
+        }
+        self.alt_active = false;
+        self.scroll_offset = 0;
         self.wrap_pending = false;
     }
 
@@ -515,6 +673,18 @@ impl Screen {
         }
     }
 
+    /// Move the top row of the primary screen into history.
+    fn capture_history(&mut self) {
+        if self.alt_active || self.scroll_top != 0 {
+            return;
+        }
+        let row: Vec<Cell> = self.cells[0..self.cols].to_vec();
+        self.history.push_back(row);
+        while self.history.len() > HISTORY_LIMIT {
+            self.history.pop_front();
+        }
+    }
+
     fn scroll_up(&mut self, n: usize) {
         let top = self.scroll_top;
         let bot = self.scroll_bot;
@@ -524,6 +694,7 @@ impl Screen {
         let n = n.min(bot - top + 1);
         let cols = self.cols;
         for _ in 0..n {
+            self.capture_history();
             for y in top..bot {
                 for x in 0..cols {
                     self.cells[y * cols + x] = self.cells[(y + 1) * cols + x];
@@ -551,8 +722,24 @@ impl Screen {
                 }
                 y -= 1;
             }
-            for x in 0..cols {
-                self.cells[top * cols + x] = Cell::blank(self.cur_bg);
+            // Pulling lines down at the top of the screen pulls a line back
+            // out of history instead of blanking it.
+            let pulled = if top == 0 && !self.alt_active {
+                self.history.pop_back()
+            } else {
+                None
+            };
+            match pulled {
+                Some(row) => {
+                    for x in 0..cols {
+                        self.cells[top * cols + x] = row.get(x).copied().unwrap_or_else(|| Cell::blank(self.cur_bg));
+                    }
+                }
+                None => {
+                    for x in 0..cols {
+                        self.cells[top * cols + x] = Cell::blank(self.cur_bg);
+                    }
+                }
             }
         }
     }
@@ -571,10 +758,17 @@ impl Screen {
                     self.clear_row(y);
                 }
             }
+            2 => {
+                for y in 0..self.rows {
+                    self.clear_row(y);
+                }
+            }
             _ => {
                 for y in 0..self.rows {
                     self.clear_row(y);
                 }
+                self.history.clear();
+                self.scroll_offset = 0;
             }
         }
     }
@@ -692,6 +886,10 @@ impl Screen {
         self.cur_bg = DEFAULT_BG;
         self.cur_attr = 0;
         self.utf8.clear();
+        self.history.clear();
+        self.scroll_offset = 0;
+        self.alt_active = false;
+        self.saved_buffer = None;
         for c in self.cells.iter_mut() {
             *c = Cell::blank(DEFAULT_BG);
         }
@@ -748,7 +946,7 @@ mod tests {
 
     fn row_text(s: &Screen, y: usize) -> String {
         (0..s.cols)
-            .map(|x| s.cells[y * s.cols + x].ch)
+            .map(|x| s.visible_cell(x, y).ch)
             .collect::<String>()
             .trim_end()
             .to_string()
@@ -802,11 +1000,60 @@ mod tests {
     }
 
     #[test]
-    fn scrolls_at_bottom() {
+    fn scrolls_at_bottom_and_keeps_history() {
         let mut s = Screen::new(6, 2);
         s.feed(b"a\r\nb\r\nc");
         assert_eq!(row_text(&s, 0), "b");
         assert_eq!(row_text(&s, 1), "c");
+        assert_eq!(s.history_len(), 1);
+        assert_eq!(s.history[0][0].ch, 'a');
+    }
+
+    #[test]
+    fn scrollback_offset_shows_history() {
+        let mut s = Screen::new(6, 2);
+        s.feed(b"a\r\nb\r\nc");
+        s.scroll_by(1);
+        assert_eq!(s.scroll_offset(), 1);
+        assert_eq!(row_text(&s, 0), "a");
+        assert_eq!(row_text(&s, 1), "b");
+        assert_eq!(s.cursor().2, false);
+        s.scroll_by(-1);
+        assert_eq!(s.scroll_offset(), 0);
+        assert_eq!(row_text(&s, 1), "c");
+    }
+
+    #[test]
+    fn alt_screen_restores_primary() {
+        let mut s = Screen::new(10, 3);
+        s.feed(b"primary");
+        s.feed(b"\x1b[?1049h");
+        assert!(s.is_alt_screen());
+        assert_eq!(row_text(&s, 0), "");
+        s.feed(b"alternate");
+        assert_eq!(row_text(&s, 0), "alternate");
+        s.feed(b"\x1b[?1049l");
+        assert!(!s.is_alt_screen());
+        assert_eq!(row_text(&s, 0), "primary");
+    }
+
+    #[test]
+    fn alt_screen_does_not_pollute_history() {
+        let mut s = Screen::new(6, 2);
+        s.feed(b"\x1b[?1049h");
+        s.feed(b"x\r\ny\r\nz");
+        assert_eq!(s.history_len(), 0);
+        s.feed(b"\x1b[?1049l");
+        assert_eq!(s.history_len(), 0);
+    }
+
+    #[test]
+    fn erase_display_three_clears_history() {
+        let mut s = Screen::new(6, 2);
+        s.feed(b"a\r\nb\r\nc");
+        assert_eq!(s.history_len(), 1);
+        s.feed(b"\x1b[3J");
+        assert_eq!(s.history_len(), 0);
     }
 
     #[test]

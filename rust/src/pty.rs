@@ -110,7 +110,13 @@ impl Pty {
     #[allow(dead_code)]
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         loop {
-            let n = unsafe { libc::read(self.master, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            let n = unsafe {
+                libc::read(
+                    self.master,
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
+            };
             if n < 0 {
                 let err = Error::last_os_error();
                 match err.kind() {

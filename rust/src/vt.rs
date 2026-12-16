@@ -805,7 +805,10 @@ impl Screen {
 
         let idx = self.cy * self.cols + self.cx;
         // Overwriting half of an older wide character must clear the other half.
-        if width == 1 && idx + 1 < self.cells.len() && self.cells[idx + 1].attr & ATTR_WIDE_CONT != 0 {
+        if width == 1
+            && idx + 1 < self.cells.len()
+            && self.cells[idx + 1].attr & ATTR_WIDE_CONT != 0
+        {
             self.cells[idx + 1] = Cell::blank(self.cur_bg);
         }
         if self.cells[idx].attr & ATTR_WIDE_CONT != 0 && idx > 0 {
@@ -914,7 +917,8 @@ impl Screen {
             match pulled {
                 Some(row) => {
                     for x in 0..cols {
-                        self.cells[top * cols + x] = row.get(x).copied().unwrap_or_else(|| Cell::blank(self.cur_bg));
+                        self.cells[top * cols + x] =
+                            row.get(x).copied().unwrap_or_else(|| Cell::blank(self.cur_bg));
                     }
                 }
                 None => {

@@ -99,7 +99,21 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
                 onGridSize = vm::onGridSize,
                 onScroll = vm::scroll,
             )
-            ScrollBackChip(offset = snapshot?.scrollOffset ?: 0, onClick = vm::scrollToBottom)
+            val scrolledBack = (snapshot?.scrollOffset ?: 0)
+            if (scrolledBack > 0) {
+                Text(
+                    text = "\u2191 $scrolledBack baris \u00b7 kembali ke bawah",
+                    color = Color(0xFF101014),
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF86E8DE))
+                        .clickable(onClick = vm::scrollToBottom)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
             if (exited) {
                 ExitedOverlay(onRestart = vm::restart)
             }
@@ -135,25 +149,6 @@ private fun handleHardwareKey(event: KeyEvent, emit: (String) -> Unit): Boolean 
     } ?: return false
     emit(sequence)
     return true
-}
-
-@Composable
-private fun ScrollBackChip(offset: Int, onClick: () -> Unit) {
-    if (offset <= 0) return
-    Box(modifier = Modifier.fillMaxSize()) {
-        Text(
-            text = "\u2191 $offset baris \u00b7 kembali ke bawah",
-            color = Color(0xFF101014),
-            fontSize = 11.sp,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(8.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(Color(0xFF86E8DE))
-                .clickable(onClick = onClick)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-        )
-    }
 }
 
 @Composable

@@ -14,11 +14,71 @@ pub const ATTR_DIM: u8 = 1 << 1;
 pub const ATTR_ITALIC: u8 = 1 << 2;
 pub const ATTR_UNDERLINE: u8 = 1 << 3;
 pub const ATTR_REVERSE: u8 = 1 << 4;
+/// Second half of a double-width character: drawn as part of the previous cell.
+pub const ATTR_WIDE_CONT: u8 = 1 << 5;
+
+/// Columns a codepoint occupies. A small East Asian Width table beats a
+/// dependency here: the ranges that matter in a terminal are stable and short.
+pub fn char_width(c: char) -> usize {
+    let cp = c as u32;
+    if cp < 0x20 {
+        return 0;
+    }
+    let combining = (0x0300..=0x036F).contains(&cp)
+        || (0x0483..=0x0489).contains(&cp)
+        || (0x0591..=0x05BD).contains(&cp)
+        || (0x0610..=0x061A).contains(&cp)
+        || (0x064B..=0x065F).contains(&cp)
+        || (0x0900..=0x0903).contains(&cp)
+        || (0x1AB0..=0x1AFF).contains(&cp)
+        || (0x1DC0..=0x1DFF).contains(&cp)
+        || (0x20D0..=0x20F0).contains(&cp)
+        || (0xFE00..=0xFE0F).contains(&cp)
+        || (0xFE20..=0xFE2F).contains(&cp)
+        || cp == 0x200B
+        || cp == 0x200C
+        || cp == 0x200D
+        || cp == 0xFEFF;
+    if combining {
+        return 0;
+    }
+    let wide = (0x1100..=0x115F).contains(&cp)
+        || cp == 0x2329
+        || cp == 0x232A
+        || (0x2E80..=0x303E).contains(&cp)
+        || (0x3041..=0x33FF).contains(&cp)
+        || (0x3400..=0x4DBF).contains(&cp)
+        || (0x4E00..=0x9FFF).contains(&cp)
+        || (0xA000..=0xA4CF).contains(&cp)
+        || (0xA960..=0xA97F).contains(&cp)
+        || (0xAC00..=0xD7A3).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0xFE10..=0xFE19).contains(&cp)
+        || (0xFE30..=0xFE6F).contains(&cp)
+        || (0xFF00..=0xFF60).contains(&cp)
+        || (0xFFE0..=0xFFE6).contains(&cp)
+        || (0x1F300..=0x1F64F).contains(&cp)
+        || (0x1F680..=0x1F6FF).contains(&cp)
+        || (0x1F900..=0x1F9FF).contains(&cp)
+        || (0x20000..=0x3FFFD).contains(&cp);
+    if wide {
+        2
+    } else {
+        1
+    }
+}
 
 /// Mouse reporting is on (`?1000`, `?1002`, `?1003`).
 pub const MOUSE_ENABLED: u16 = 1 << 0;
 /// SGR extended encoding is on (`?1006`).
 pub const MOUSE_SGR: u16 = 1 << 1;
+/// Button-event tracking (`?1002`): report motion while a button is held.
+pub const MOUSE_DRAG: u16 = 1 << 2;
+/// Any-event tracking (`?1003`): report motion with or without a button.
+pub const MOUSE_MOVE: u16 = 1 << 3;
+
+/// Longest reply queued for the child (DSR answers); anything bigger is dropped.
+const REPLY_LIMIT: usize = 256;
 
 /// Longest OSC payload kept for title parsing; longer ones are truncated.
 const OSC_LIMIT: usize = 1024;
@@ -98,6 +158,10 @@ pub struct Screen {
     title: String,
     title_version: u32,
     osc_buf: Vec<u8>,
+    origin_mode: bool,
+    pending: Vec<u8>,
+    clipboard: String,
+    clipboard_version: u32,
 }
 
 impl Screen {
@@ -137,6 +201,10 @@ impl Screen {
             title: String::new(),
             title_version: 0,
             osc_buf: Vec::new(),
+            origin_mode: false,
+            pending: Vec::new(),
+            clipboard: String::new(),
+            clipboard_version: 0,
         };
         s.hard_reset();
         s
@@ -177,7 +245,8 @@ impl Screen {
     /// Serialize the viewport for the UI layer.
     ///
     /// Layout: `[cols, rows, cursor_visible, cursor_x, cursor_y,
-    /// scroll_offset, history_len, (codepoint, fg, bg, attr) * cols * rows]`
+    /// scroll_offset, history_len, app_cursor, bracketed_paste, title_version,
+    /// mouse_flags, clipboard_version, (codepoint, fg, bg, attr) * cols * rows]`
     pub fn export(&self, out: &mut Vec<i32>) {
         let (cx, cy, visible) = self.cursor();
         out.push(self.cols as i32);
@@ -190,6 +259,8 @@ impl Screen {
         out.push(if self.app_cursor { 1 } else { 0 });
         out.push(if self.bracketed_paste { 1 } else { 0 });
         out.push(self.title_version as i32);
+        out.push(self.mouse_flags as i32);
+        out.push(self.clipboard_version as i32);
 
         for y in 0..self.rows {
             for x in 0..self.cols {
@@ -469,11 +540,28 @@ impl Screen {
                 self.cy = self.cy.saturating_sub(pn(0));
             }
             b'G' | b'`' => self.cx = (pn(0) - 1).min(self.cols - 1),
-            b'd' => self.cy = (pn(0) - 1).min(self.rows - 1),
-            b'H' | b'f' => {
-                self.cy = (pn(0) - 1).min(self.rows - 1);
-                self.cx = (pn(1) - 1).min(self.cols - 1);
+            b'd' => {
+                let row = self.address_row(pn(0));
+                self.cy = row;
+                self.wrap_pending = false;
             }
+            b'H' | b'f' => {
+                self.cy = self.address_row(pn(0));
+                self.cx = (pn(1) - 1).min(self.cols - 1);
+                self.wrap_pending = false;
+            }
+            // DSR: answer 5n always and 6n with the 1-based cursor position, so
+            // readline and full-screen apps stop guessing where the cursor is.
+            b'n' => match p(0) {
+                5 => self.reply(b"\x1b[0n"),
+                6 => {
+                    let col = self.cx + 1;
+                    let row = self.origin_mode_report_row();
+                    let answer = format!("\x1b[{row};{col}R");
+                    self.reply(answer.as_bytes());
+                }
+                _ => {}
+            },
             b'J' => self.erase_display(p(0)),
             b'K' => self.erase_line(p(0)),
             b'L' => self.insert_lines(pn(0)),
@@ -528,13 +616,28 @@ impl Screen {
         for i in 0..n {
             match self.params[i] {
                 1 => self.app_cursor = on,
+                6 => {
+                    // Origin mode: addressing is relative to the scroll region.
+                    self.origin_mode = on;
+                    self.cx = 0;
+                    self.cy = if on { self.scroll_top } else { 0 };
+                    self.wrap_pending = false;
+                }
                 25 => self.cursor_visible = on,
                 2004 => self.bracketed_paste = on,
                 1000 | 1002 | 1003 => {
+                    let bits = match self.params[i] {
+                        1002 => MOUSE_ENABLED | MOUSE_DRAG,
+                        1003 => MOUSE_ENABLED | MOUSE_DRAG | MOUSE_MOVE,
+                        _ => MOUSE_ENABLED,
+                    };
                     if on {
-                        self.mouse_flags |= MOUSE_ENABLED;
+                        self.mouse_flags |= bits;
                     } else {
-                        self.mouse_flags &= !MOUSE_ENABLED;
+                        // Any tracking mode being disabled stops all motion
+                        // reporting, so a later ?1000 cannot inherit a stale
+                        // drag flag from an earlier ?1002.
+                        self.mouse_flags &= !(MOUSE_ENABLED | MOUSE_DRAG | MOUSE_MOVE);
                     }
                 }
                 1006 => {
@@ -684,22 +787,54 @@ impl Screen {
     // ---- grid operations -------------------------------------------------
 
     fn put_char(&mut self, c: char) {
+        let width = char_width(c);
+        if width == 0 {
+            // Combining marks have nowhere to live in a cell grid; dropping them
+            // is better than printing a replacement glyph in the wrong column.
+            return;
+        }
         if self.wrap_pending {
             self.cx = 0;
             self.linefeed();
         }
+        // A double-width character never straddles the right edge.
+        if width == 2 && self.cx + 1 >= self.cols {
+            self.cx = 0;
+            self.linefeed();
+        }
+
         let idx = self.cy * self.cols + self.cx;
+        // Overwriting half of an older wide character must clear the other half.
+        if width == 1 && idx + 1 < self.cells.len() && self.cells[idx + 1].attr & ATTR_WIDE_CONT != 0 {
+            self.cells[idx + 1] = Cell::blank(self.cur_bg);
+        }
+        if self.cells[idx].attr & ATTR_WIDE_CONT != 0 && idx > 0 {
+            self.cells[idx - 1] = Cell::blank(self.cur_bg);
+        }
+
         self.cells[idx] = Cell {
             ch: c,
             fg: self.cur_fg,
             bg: self.cur_bg,
             attr: self.cur_attr,
         };
-        if self.cx + 1 >= self.cols {
+        if width == 2 {
+            if let Some(next) = self.cells.get_mut(idx + 1) {
+                *next = Cell {
+                    ch: ' ',
+                    fg: self.cur_fg,
+                    bg: self.cur_bg,
+                    attr: self.cur_attr | ATTR_WIDE_CONT,
+                };
+            }
+        }
+
+        let advance = width;
+        if self.cx + advance >= self.cols {
             self.cx = self.cols - 1;
             self.wrap_pending = true;
         } else {
-            self.cx += 1;
+            self.cx += advance;
         }
     }
 
@@ -927,8 +1062,39 @@ impl Screen {
         self.mouse_flags
     }
 
-    /// OSC 0 (icon + title) and OSC 2 (title) are the only sequences the model
-    /// keeps; everything else is dropped once its terminator arrives.
+    /// Row for a 1-based CUP/VPA parameter, honouring origin mode.
+    fn address_row(&self, one_based: usize) -> usize {
+        if self.origin_mode {
+            let row = self.scroll_top + one_based - 1;
+            row.min(self.scroll_bot)
+        } else {
+            (one_based - 1).min(self.rows - 1)
+        }
+    }
+
+    /// Row reported by DSR 6n: 1-based inside the scroll region in origin mode.
+    fn origin_mode_report_row(&self) -> usize {
+        if self.origin_mode {
+            self.cy.saturating_sub(self.scroll_top) + 1
+        } else {
+            self.cy + 1
+        }
+    }
+
+    /// Queues bytes for the child; used by DSR answers.
+    fn reply(&mut self, bytes: &[u8]) {
+        if self.pending.len() + bytes.len() <= REPLY_LIMIT {
+            self.pending.extend_from_slice(bytes);
+        }
+    }
+
+    /// Drains queued replies; the reader thread forwards them to the PTY.
+    pub fn take_replies(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// OSC 0/2 set the title, OSC 52 writes the clipboard; everything else is
+    /// dropped once its terminator arrives.
     fn finish_osc(&mut self) {
         self.state = State::Ground;
         let raw = std::mem::take(&mut self.osc_buf);
@@ -937,9 +1103,14 @@ impl Screen {
             Some(parts) => parts,
             None => return,
         };
-        if kind != "0" && kind != "2" {
-            return;
+        match kind {
+            "0" | "2" => self.set_title(body),
+            "52" => self.store_clipboard(body),
+            _ => {}
         }
+    }
+
+    fn set_title(&mut self, body: &str) {
         let cleaned: String = body.chars().filter(|c| !c.is_control()).collect();
         let trimmed = cleaned.trim();
         if trimmed.is_empty() || self.title == trimmed {
@@ -948,6 +1119,41 @@ impl Screen {
         self.title.clear();
         self.title.push_str(trimmed);
         self.title_version = self.title_version.wrapping_add(1);
+    }
+
+    /// `OSC 52 ; <selection> ; <base64>`; there is only one clipboard here, so
+    /// the selection letter is ignored. A `?` payload is a read request, which
+    /// this terminal does not answer.
+    fn store_clipboard(&mut self, body: &str) {
+        let payload = match body.split_once(';') {
+            Some((_, data)) => data.trim(),
+            None => return,
+        };
+        if payload.is_empty() || payload == "?" {
+            return;
+        }
+        let bytes = match base64_decode(payload) {
+            Some(bytes) => bytes,
+            None => return,
+        };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if text.is_empty() || text == self.clipboard {
+            return;
+        }
+        self.clipboard = text;
+        self.clipboard_version = self.clipboard_version.wrapping_add(1);
+    }
+
+    pub fn clipboard(&self) -> &str {
+        &self.clipboard
+    }
+
+    pub fn clipboard_version(&self) -> u32 {
+        self.clipboard_version
+    }
+
+    pub fn origin_mode(&self) -> bool {
+        self.origin_mode
     }
 
     /// Application cursor keys (`DECCKM`): arrows become `ESC O A` instead of
@@ -976,28 +1182,38 @@ impl Screen {
     }
 
     /// Encodes a pointer event for the application, if it asked for mouse
-    /// reporting. `kind`: 0 press, 1 release, 2 wheel up, 3 wheel down.
+    /// reporting. `kind`: 0 press, 1 release, 2 wheel up, 3 wheel down,
+    /// 4 drag with a button held, 5 bare motion.
     pub fn encode_mouse(&self, kind: u8, col: usize, row: usize) -> Option<Vec<u8>> {
         if self.mouse_flags & MOUSE_ENABLED == 0 {
             return None;
         }
-        let (button, up) = match kind {
-            0 => (0u16, false),
-            1 => (0u16, true),
-            2 => (64u16, false),
-            3 => (65u16, false),
+        // 4 = drag with a button held (`?1002`), 5 = bare motion (`?1003`).
+        let (button, up, motion) = match kind {
+            0 => (0u16, false, false),
+            1 => (0u16, true, false),
+            2 => (64u16, false, false),
+            3 => (65u16, false, false),
+            4 if self.mouse_flags & MOUSE_DRAG != 0 => (0u16, false, true),
+            5 if self.mouse_flags & MOUSE_MOVE != 0 => (3u16, false, true),
             _ => return None,
         };
-        let x = col.saturating_add(1).min(999) as u16;
-        let y = row.saturating_add(1).min(999) as u16;
+        // Bit 5 of the button byte means "this is a motion event".
+        let code = if motion { button + 32 } else { button };
+        let sgr = self.mouse_flags & MOUSE_SGR != 0;
+        // X10 coordinates are a single byte offset by 32, so anything past 223
+        // would wrap and point at a different cell.
+        let limit = if sgr { 999 } else { 223 };
+        let x = col.saturating_add(1).min(limit) as u16;
+        let y = row.saturating_add(1).min(limit) as u16;
 
         let mut out = Vec::with_capacity(16);
-        if self.mouse_flags & MOUSE_SGR != 0 {
+        if sgr {
             let final_char = if up { 'm' } else { 'M' };
-            out.extend_from_slice(format!("\x1b[<{};{};{}{}", button, x, y, final_char).as_bytes());
+            out.extend_from_slice(format!("\x1b[<{};{};{}{}", code, x, y, final_char).as_bytes());
         } else {
             // X10 encoding: a release is button 3, coordinates are byte + 32.
-            let legacy_button = if up { 3u8 } else { button as u8 };
+            let legacy_button = if up { 3u8 } else { code as u8 };
             out.extend_from_slice(&[
                 0x1b,
                 b'[',
@@ -1032,11 +1248,44 @@ impl Screen {
         self.mouse_flags = 0;
         self.app_cursor = false;
         self.bracketed_paste = false;
+        self.origin_mode = false;
+        self.pending.clear();
         self.osc_buf.clear();
         for c in self.cells.iter_mut() {
             *c = Cell::blank(DEFAULT_BG);
         }
     }
+}
+
+/// Minimal base64 decoder for OSC 52 payloads; padding is optional and
+/// whitespace is ignored, everything else is rejected.
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn value(b: u8) -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a') as u32 + 26),
+            b'0'..=b'9' => Some((b - b'0') as u32 + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity(input.len() / 4 * 3 + 3);
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for &b in input.as_bytes() {
+        if b == b'=' || b == b'\n' || b == b'\r' || b == b' ' {
+            continue;
+        }
+        let v = value(b)?;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((acc >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
 }
 
 pub fn ansi_color(i: u8) -> u32 {
@@ -1311,11 +1560,120 @@ mod tests {
         s.feed(b"\x1b[?1h\x1b[?2004h");
         let mut out = Vec::new();
         s.export(&mut out);
-        assert_eq!(out.len(), 10 + 3 * 2 * 4);
+        assert_eq!(out.len(), 12 + 3 * 2 * 4);
         assert_eq!(out[0], 3);
         assert_eq!(out[1], 2);
         assert_eq!(out[7], 1);
         assert_eq!(out[8], 1);
         assert_eq!(out[9], 0);
+        assert_eq!(out[10], 0);
+        assert_eq!(out[11], 0);
+    }
+
+    #[test]
+    fn dsr_reports_cursor_position() {
+        let mut s = Screen::new(10, 5);
+        s.feed(b"\x1b[3;4H");
+        s.feed(b"\x1b[6n");
+        assert_eq!(String::from_utf8_lossy(&s.take_replies()), "\x1b[3;4R");
+        s.feed(b"\x1b[5n");
+        assert_eq!(String::from_utf8_lossy(&s.take_replies()), "\x1b[0n");
+        // Draining twice must not repeat the answer.
+        assert!(s.take_replies().is_empty());
+    }
+
+    #[test]
+    fn origin_mode_addresses_the_scroll_region() {
+        let mut s = Screen::new(10, 6);
+        s.feed(b"\x1b[2;4r");
+        s.feed(b"\x1b[?6h");
+        assert_eq!(s.cursor().1, 1);
+        s.feed(b"\x1b[1;1H");
+        assert_eq!(s.cursor(), (0, 1, true));
+        s.feed(b"\x1b[6n");
+        assert_eq!(String::from_utf8_lossy(&s.take_replies()), "\x1b[1;1R");
+        // Addressing is clamped to the region bottom.
+        s.feed(b"\x1b[9;1H");
+        assert_eq!(s.cursor().1, 3);
+        s.feed(b"\x1b[?6l");
+        assert_eq!(s.cursor(), (0, 0, true));
+    }
+
+    #[test]
+    fn width_table() {
+        assert_eq!(char_width('a'), 1);
+        assert_eq!(char_width('\u{4E2D}'), 2);
+        assert_eq!(char_width('\u{1F600}'), 2);
+        assert_eq!(char_width('\u{0301}'), 0);
+        assert_eq!(char_width('\u{200B}'), 0);
+    }
+
+    #[test]
+    fn wide_char_occupies_two_cells() {
+        let mut s = Screen::new(6, 2);
+        s.feed("\u{4E2D}".as_bytes());
+        assert_eq!(row_text(&s, 0), "\u{4E2D}");
+        assert_eq!(s.cursor(), (2, 0, true));
+        let mut out = Vec::new();
+        s.export(&mut out);
+        let cont = 12 + 4 + 3;
+        assert_eq!(out[cont] & ATTR_WIDE_CONT as i32, ATTR_WIDE_CONT as i32);
+        // Overwriting the continuation cell clears the wide character next to it.
+        s.feed(b"\x1b[1;2Ha");
+        let mut out = Vec::new();
+        s.export(&mut out);
+        assert_eq!(out[cont] & ATTR_WIDE_CONT as i32, 0);
+    }
+
+    #[test]
+    fn wide_char_wraps_instead_of_splitting() {
+        let mut s = Screen::new(5, 2);
+        s.feed(b"abcd");
+        s.feed("\u{4E2D}".as_bytes());
+        assert_eq!(row_text(&s, 0), "abcd");
+        assert_eq!(row_text(&s, 1), "\u{4E2D}");
+    }
+
+    #[test]
+    fn combining_marks_are_dropped() {
+        let mut s = Screen::new(6, 2);
+        s.feed("e\u{0301}x".as_bytes());
+        assert_eq!(row_text(&s, 0), "ex");
+        assert_eq!(s.cursor(), (2, 0, true));
+    }
+
+    #[test]
+    fn osc52_sets_the_clipboard() {
+        let mut s = Screen::new(10, 2);
+        s.feed(b"\x1b]52;c;aGVsbG8=\x07");
+        assert_eq!(s.clipboard(), "hello");
+        assert_eq!(s.clipboard_version(), 1);
+        // Same payload again: no version bump, so the UI does not re-copy.
+        s.feed(b"\x1b]52;c;aGVsbG8=\x07");
+        assert_eq!(s.clipboard_version(), 1);
+        // A read request is not answered.
+        s.feed(b"\x1b]52;c;?\x07");
+        assert_eq!(s.clipboard_version(), 1);
+        // Padding is optional.
+        s.feed(b"\x1b]52;c;aGk\x07");
+        assert_eq!(s.clipboard(), "hi");
+        assert_eq!(s.clipboard_version(), 2);
+    }
+
+    #[test]
+    fn mouse_motion_needs_tracking_mode() {
+        let mut s = Screen::new(10, 5);
+        s.feed(b"\x1b[?1002h\x1b[?1006h");
+        let drag = s.encode_mouse(4, 1, 1).unwrap();
+        assert_eq!(String::from_utf8_lossy(&drag), "\x1b[<32;2;2M");
+        // Hover needs any-event tracking, so 1002 alone is not enough.
+        assert!(s.encode_mouse(5, 1, 1).is_none());
+        s.feed(b"\x1b[?1003h");
+        let hover = s.encode_mouse(5, 1, 1).unwrap();
+        assert_eq!(String::from_utf8_lossy(&hover), "\x1b[<35;2;2M");
+        // Legacy encoding still works for drags.
+        s.feed(b"\x1b[?1006l");
+        let legacy = s.encode_mouse(4, 0, 0).unwrap();
+        assert_eq!(legacy, vec![0x1b, b'[', b'M', 64, 33, 33]);
     }
 }

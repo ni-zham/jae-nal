@@ -10,6 +10,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
@@ -21,13 +24,14 @@ fun SettingsDialog(
     onClearHistory: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val fontLabel = stringResource(R.string.settings_font, fontSp.roundToInt())
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Pengaturan") },
+        title = { Text(stringResource(R.string.settings_title)) },
         text = {
             Column {
                 Text(
-                    text = "Ukuran huruf: ${fontSp.roundToInt()} sp",
+                    text = fontLabel,
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Slider(
@@ -35,19 +39,20 @@ fun SettingsDialog(
                     onValueChange = onFontChange,
                     valueRange = Prefs.MIN_FONT_SP..Prefs.MAX_FONT_SP,
                     steps = 13,
+                    modifier = Modifier.semantics { contentDescription = fontLabel },
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Scrollback: $historySize baris",
+                    text = stringResource(R.string.settings_scrollback, historySize),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 TextButton(onClick = onClearHistory) {
-                    Text("Bersihkan scrollback")
+                    Text(stringResource(R.string.settings_clear_scrollback))
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Tutup") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
         },
     )
 }

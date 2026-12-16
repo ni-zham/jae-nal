@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,6 +53,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +66,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlin.math.roundToInt
+
+/** Window in which a second or third tap counts as a word or line selection. */
+private const val MULTI_TAP_MS = 320L
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,14 +98,25 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
     val selection by vm.selection.collectAsStateWithLifecycle()
     val bell by vm.bell.collectAsStateWithLifecycle()
     val title by vm.title.collectAsStateWithLifecycle()
+    val clipboard by vm.clipboard.collectAsStateWithLifecycle()
 
     var fontSp by remember { mutableFloatStateOf(prefs.fontSp) }
     var ctrl by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var lastTapMs by remember { mutableLongStateOf(0L) }
+    var lastTapCol by remember { mutableLongStateOf(-1L) }
+    var lastTapRow by remember { mutableLongStateOf(-1L) }
+    var tapCount by remember { mutableLongStateOf(0L) }
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(bell) {
         if (bell > 0) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+
+    // A program that runs `printf '\033]52;c;...'` lands here: the native core
+    // hands the decoded text over and we put it on the system clipboard.
+    LaunchedEffect(clipboard) {
+        if (clipboard.isNotEmpty()) copyText(context, clipboard)
     }
 
     val appCursor = snapshot?.appCursor == true
@@ -126,6 +144,33 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
         prefs.fontSp = next
     }
 
+    fun handleTap(col: Int, row: Int) {
+        val now = System.currentTimeMillis()
+        val sameCell = col == lastTapCol.toInt() && row == lastTapRow.toInt()
+        if (now - lastTapMs <= MULTI_TAP_MS && sameCell) {
+            tapCount += 1
+        } else {
+            tapCount = 1
+        }
+        lastTapMs = now
+        lastTapCol = col.toLong()
+        lastTapRow = row.toLong()
+
+        when (tapCount) {
+            2L -> {
+                vm.selectWord(col, row)
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            3L -> {
+                vm.selectLine(row)
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                tapCount = 0
+            }
+            else -> vm.tap(col, row)
+        }
+        focusRequester.requestFocus()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -137,11 +182,7 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
         TopBar(
             title = title,
             fontSp = fontSp,
-            onFontStep = { delta ->
-                val next = (fontSp + delta).coerceIn(Prefs.MIN_FONT_SP, Prefs.MAX_FONT_SP)
-                fontSp = next
-                prefs.fontSp = next
-            },
+            onFontStep = { delta -> zoom(delta.roundToInt()) },
             onPaste = {
                 val text = pasteText(context)
                 if (!text.isNullOrEmpty()) {
@@ -152,6 +193,7 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
                     } else {
                         emit(text)
                     }
+                    focusRequester.requestFocus()
                 }
             },
             onSettings = { showSettings = true },
@@ -167,24 +209,28 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
                 fontSp = fontSp,
                 selection = selection,
                 modifier = Modifier.fillMaxSize(),
+                contentDescription = stringResource(
+                    R.string.a11y_terminal,
+                    snapshot?.cols ?: 0,
+                    snapshot?.rows ?: 0,
+                ),
+                forwardDrag = snapshot?.mouseReporting == true,
                 onGridSize = vm::onGridSize,
                 onScroll = vm::scroll,
-                onTap = { col, row ->
-                    vm.tap(col, row)
-                    focusRequester.requestFocus()
-                },
+                onTap = { col, row -> handleTap(col, row) },
                 onLongPress = { col, row ->
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     vm.beginSelection(col, row)
                 },
                 onSelectDrag = vm::extendSelection,
+                onMouseDrag = vm::drag,
                 onZoom = { delta -> zoom(delta) },
             )
 
             val scrolledBack = snapshot?.scrollOffset ?: 0
             if (scrolledBack > 0) {
                 Text(
-                    text = "\u2191 $scrolledBack baris \u00b7 kembali ke bawah",
+                    text = stringResource(R.string.scroll_back_chip, scrolledBack),
                     color = Color(0xFF101014),
                     fontSize = 11.sp,
                     modifier = Modifier
@@ -207,9 +253,13 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
                 onCopy = {
                     copyText(context, vm.selectionText())
                     vm.clearSelection()
+                    focusRequester.requestFocus()
                 },
                 onSelectAll = vm::selectAll,
-                onCancel = vm::clearSelection,
+                onCancel = {
+                    vm.clearSelection()
+                    focusRequester.requestFocus()
+                },
             )
         }
 
@@ -263,7 +313,7 @@ private fun TopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = title.ifEmpty { "jae-nal" },
+            text = title.ifEmpty { stringResource(R.string.app_name) },
             color = Color(0xFF86E8DE),
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
@@ -272,21 +322,28 @@ private fun TopBar(
             modifier = Modifier.widthIn(max = 150.dp),
         )
         Spacer(Modifier.weight(1f))
-        BarAction("\u2212") { onFontStep(-1f) }
+        BarAction("\u2212", stringResource(R.string.action_font_smaller)) { onFontStep(-1f) }
         Text(
             text = fontSp.roundToInt().toString(),
             color = Color(0xFFC8C8D0),
             fontSize = 11.sp,
             fontFamily = FontFamily.Monospace,
         )
-        BarAction("+") { onFontStep(1f) }
-        BarAction("Paste", onPaste)
-        BarAction("\u2699", onSettings)
+        BarAction("+", stringResource(R.string.action_font_larger)) { onFontStep(1f) }
+        BarAction(stringResource(R.string.action_paste), null, onPaste)
+        BarAction("\u2699", stringResource(R.string.action_settings), onSettings)
     }
 }
 
 @Composable
-private fun BarAction(label: String, onClick: () -> Unit) {
+private fun BarAction(label: String, description: String?, onClick: () -> Unit) {
+    // A description keeps the symbol-only buttons readable by TalkBack.
+    val a11y =
+        if (description.isNullOrEmpty()) {
+            Modifier
+        } else {
+            Modifier.semantics { contentDescription = description }
+        }
     Text(
         text = label,
         color = Color(0xFFC8C8D0),
@@ -295,6 +352,7 @@ private fun BarAction(label: String, onClick: () -> Unit) {
         modifier = Modifier
             .clip(RoundedCornerShape(4.dp))
             .clickable(onClick = onClick)
+            .then(a11y)
             .padding(horizontal = 8.dp, vertical = 6.dp),
     )
 }
@@ -309,9 +367,15 @@ private fun SelectionBar(onCopy: () -> Unit, onSelectAll: () -> Unit, onCancel: 
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onCopy) { Text("Copy", fontSize = 12.sp) }
-        TextButton(onClick = onSelectAll) { Text("Semua", fontSize = 12.sp) }
-        TextButton(onClick = onCancel) { Text("Batal", fontSize = 12.sp) }
+        TextButton(onClick = onCopy) {
+            Text(stringResource(R.string.action_copy), fontSize = 12.sp)
+        }
+        TextButton(onClick = onSelectAll) {
+            Text(stringResource(R.string.action_select_all), fontSize = 12.sp)
+        }
+        TextButton(onClick = onCancel) {
+            Text(stringResource(R.string.action_cancel), fontSize = 12.sp)
+        }
     }
 }
 
@@ -346,12 +410,12 @@ private fun ExitedOverlay(onRestart: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = "shell keluar",
+            text = stringResource(R.string.shell_exited),
             color = Color(0xFFD4D4D4),
             style = MaterialTheme.typography.bodyLarge,
         )
         TextButton(onClick = onRestart) {
-            Text("Jalankan ulang")
+            Text(stringResource(R.string.action_restart))
         }
     }
 }
@@ -367,13 +431,12 @@ private fun NativeUnavailableScreen() {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = "libjaenal_core.so tidak bisa dimuat",
+            text = stringResource(R.string.native_missing_title),
             color = Color(0xFFFF6B6B),
             fontSize = 14.sp,
         )
         Text(
-            text = "Build ulang dengan `cd rust && ./build-android.sh`, lalu pastikan ABI " +
-                "perangkat ada di rust/target/jniLibs (arm64-v8a untuk HP modern).",
+            text = stringResource(R.string.native_missing_body),
             color = Color(0xFFC8C8D0),
             fontSize = 12.sp,
             modifier = Modifier.padding(top = 8.dp),
@@ -398,7 +461,8 @@ private fun pasteText(context: Context): String? {
 /**
  * Off-screen text field used only to receive soft-keyboard input. The value is
  * always reset to empty so the IME stays in typing mode while every character is
- * forwarded straight to the PTY.
+ * forwarded straight to the PTY. Autocorrect and suggestions are intentionally
+ * left at the platform default: a terminal cannot rewrite what the user typed.
  */
 @Composable
 private fun HiddenInput(

@@ -35,6 +35,10 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     private val _title = MutableStateFlow("")
     val title: StateFlow<String> = _title.asStateFlow()
 
+    /** Text the child pushed with OSC 52; the activity copies it out. */
+    private val _clipboard = MutableStateFlow("")
+    val clipboard: StateFlow<String> = _clipboard.asStateFlow()
+
     val nativeAvailable: Boolean = NativeTerminal.AVAILABLE
 
     private var sessionId: Long = 0L
@@ -43,6 +47,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     private var lastRows = 0
     private var lastBellCount = 0
     private var lastTitleVersion = -1
+    private var lastClipboardVersion = -1
     private var selectionAnchor: Pair<Int, Int>? = null
 
     /** Serialises native calls so keystrokes keep their order. */
@@ -92,7 +97,9 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         lastRows = rows
         lastBellCount = 0
         lastTitleVersion = -1
+        lastClipboardVersion = -1
         _title.value = ""
+        _clipboard.value = ""
         _exited.value = false
 
         pollJob?.cancel()
@@ -112,6 +119,10 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                         if (parsed.titleVersion != lastTitleVersion) {
                             lastTitleVersion = parsed.titleVersion
                             _title.value = NativeTerminal.nativeTitle(current) ?: ""
+                        }
+                        if (parsed.clipboardVersion != lastClipboardVersion) {
+                            lastClipboardVersion = parsed.clipboardVersion
+                            _clipboard.value = NativeTerminal.nativeClipboard(current) ?: ""
                         }
                     }
                 }
@@ -165,6 +176,24 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Drag with a button held, forwarded when the child asked for `?1002`. */
+    fun drag(col: Int, row: Int) {
+        val id = sessionId
+        if (id == 0L) return
+        viewModelScope.launch(ptyDispatcher) {
+            NativeTerminal.nativeMouse(id, 4, col, row)
+        }
+    }
+
+    /** Bare pointer motion for `?1003` apps. */
+    fun hover(col: Int, row: Int) {
+        val id = sessionId
+        if (id == 0L) return
+        viewModelScope.launch(ptyDispatcher) {
+            NativeTerminal.nativeMouse(id, 5, col, row)
+        }
+    }
+
     // ---- scrolling --------------------------------------------------------
 
     fun scroll(delta: Int) {
@@ -202,6 +231,20 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     fun extendSelection(col: Int, row: Int) {
         val anchor = selectionAnchor ?: return
         _selection.value = TerminalSelection.of(anchor.first, anchor.second, col, row)
+    }
+
+    fun selectWord(col: Int, row: Int) {
+        val snap = _snapshot.value ?: return
+        val range = snap.wordRangeAt(col, row)
+        selectionAnchor = range.first to row
+        _selection.value = TerminalSelection(range.first, row, range.last, row)
+    }
+
+    fun selectLine(row: Int) {
+        val snap = _snapshot.value ?: return
+        if (snap.cols <= 0) return
+        selectionAnchor = 0 to row
+        _selection.value = TerminalSelection(0, row, snap.cols - 1, row)
     }
 
     fun selectAll() {

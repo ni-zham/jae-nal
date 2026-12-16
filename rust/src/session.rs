@@ -81,9 +81,16 @@ pub fn start(shell: &str, home: &str, cols: u16, rows: u16) -> Result<i64, Strin
                         break;
                     }
                     Ok(n) => {
-                        {
+                        let replies = {
                             let mut screen = session.screen.lock().unwrap();
                             screen.feed(&buf[..n]);
+                            // DSR answers are produced while parsing, so they
+                            // leave on the reader thread that owns the byte order.
+                            screen.take_replies()
+                        };
+                        if !replies.is_empty() {
+                            let mut pty = session.pty.lock().unwrap();
+                            let _ = pty.write_all(&replies);
                         }
                         session.dirty.store(true, Ordering::SeqCst);
                     }
@@ -168,6 +175,17 @@ pub fn mouse(id: i64, kind: i32, col: i32, row: i32) {
         let _ = pty.write_all(&payload);
     }
     session.dirty.store(true, Ordering::SeqCst);
+}
+
+/// Text the child wrote with OSC 52, empty when it never did.
+pub fn clipboard(id: i64) -> String {
+    match get(id) {
+        Some(session) => {
+            let screen = session.screen.lock().unwrap();
+            screen.clipboard().to_string()
+        }
+        None => String::new(),
+    }
 }
 
 /// Window title last set through OSC 0 or OSC 2.

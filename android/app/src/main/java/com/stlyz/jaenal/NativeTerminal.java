@@ -61,6 +61,12 @@ public final class NativeTerminal {
      */
     public static native String nativeTitle(long sessionId);
 
+    /**
+     * Text the child copied with OSC 52, or an empty string. Only call this when
+     * the snapshot's clipboard version changed.
+     */
+    public static native String nativeClipboard(long sessionId);
+
     /** Propagates a new grid size to the PTY (SIGWINCH). */
     public static native void nativeResize(long sessionId, int cols, int rows);
 

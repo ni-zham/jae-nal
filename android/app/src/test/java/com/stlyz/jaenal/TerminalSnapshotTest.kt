@@ -13,7 +13,7 @@ import org.junit.Test
  */
 class TerminalSnapshotTest {
 
-    private val header = 10
+    private val header = 12
 
     /** cols x rows grid where every cell is 'a' + row index, fg 0xFFFFFF, bg 0. */
     private fun grid(
@@ -22,6 +22,8 @@ class TerminalSnapshotTest {
         appCursor: Boolean = false,
         bracketedPaste: Boolean = false,
         titleVersion: Int = 0,
+        mouseFlags: Int = 0,
+        clipboardVersion: Int = 0,
         text: String? = null,
     ): IntArray {
         val data = IntArray(header + cols * rows * 4)
@@ -35,6 +37,8 @@ class TerminalSnapshotTest {
         data[7] = if (appCursor) 1 else 0
         data[8] = if (bracketedPaste) 1 else 0
         data[9] = titleVersion
+        data[10] = mouseFlags
+        data[11] = clipboardVersion
         for (y in 0 until rows) {
             for (x in 0 until cols) {
                 val i = header + (y * cols + x) * 4
@@ -58,7 +62,16 @@ class TerminalSnapshotTest {
 
     @Test
     fun parses_header() {
-        val snap = TerminalSnapshot.parse(grid(4, 2, appCursor = true, bracketedPaste = true, titleVersion = 3))
+        val snap = TerminalSnapshot.parse(
+            grid(
+                4, 2,
+                appCursor = true,
+                bracketedPaste = true,
+                titleVersion = 3,
+                mouseFlags = TerminalSnapshot.MOUSE_ENABLED or TerminalSnapshot.MOUSE_DRAG,
+                clipboardVersion = 7,
+            ),
+        )
         assertNotNull(snap)
         snap!!
         assertEquals(4, snap.cols)
@@ -69,6 +82,48 @@ class TerminalSnapshotTest {
         assertTrue(snap.appCursor)
         assertTrue(snap.bracketedPaste)
         assertEquals(3, snap.titleVersion)
+        assertEquals(7, snap.clipboardVersion)
+        assertTrue(snap.mouseReporting)
+        assertTrue(snap.mouseDrag)
+    }
+
+    @Test
+    fun plain_mouse_reporting_is_not_a_drag() {
+        val snap = TerminalSnapshot.parse(grid(2, 1, mouseFlags = TerminalSnapshot.MOUSE_ENABLED))!!
+        assertTrue(snap.mouseReporting)
+        assertFalse(snap.mouseDrag)
+    }
+
+    @Test
+    fun wide_cells_do_not_break_text() {
+        val data = grid(6, 1, text = "      ")
+        data[header] = 0x4E2D
+        // Cell 1 is the continuation half of the wide glyph.
+        data[header + 3] = TerminalSnapshot.ATTR_WIDE_CONT
+        data[header + 8] = 'a'.code
+        data[header + 12] = 'b'.code
+        val snap = TerminalSnapshot.parse(data)!!
+        assertTrue(snap.isWideContinuation(1, 0))
+        assertEquals("\u4E2Dab", snap.rowText(0))
+        assertEquals("\u4E2Dab", snap.textIn(0, 0, 4, 0))
+    }
+
+    @Test
+    fun astral_codepoints_survive_as_codepoints() {
+        val data = grid(4, 1, text = "    ")
+        data[header] = 0x1F600
+        val snap = TerminalSnapshot.parse(data)!!
+        assertEquals(0x1F600, snap.codePointAt(0, 0))
+        assertEquals("\uD83D\uDE00", snap.rowText(0))
+    }
+
+    @Test
+    fun word_range_covers_paths_and_identifiers() {
+        val snap = TerminalSnapshot.parse(grid(20, 1, text = "ls /data/local/tmp"))!!
+        assertEquals(3..16, snap.wordRangeAt(8, 0))
+        assertEquals(0..1, snap.wordRangeAt(0, 0))
+        // A space is its own single-cell selection.
+        assertEquals(2..2, snap.wordRangeAt(2, 0))
     }
 
     @Test

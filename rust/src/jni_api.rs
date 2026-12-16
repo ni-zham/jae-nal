@@ -6,7 +6,7 @@ use jni::JNIEnv;
 
 use crate::session;
 
-const SNAPSHOT_HEADER: usize = 10;
+const SNAPSHOT_HEADER: usize = 12;
 
 fn read_string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> String {
     env.get_string(value)
@@ -119,6 +119,19 @@ pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeTitle<'l>(
 ) -> jstring {
     let title = session::title(id as i64);
     match env.new_string(title) {
+        Ok(value) => value.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeClipboard<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: jlong,
+) -> jstring {
+    let text = session::clipboard(id as i64);
+    match env.new_string(text) {
         Ok(value) => value.into_raw(),
         Err(_) => std::ptr::null_mut(),
     }

@@ -5,6 +5,11 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Stamped by .github/workflows/release.yml so every tag gets a monotonically
+// increasing versionCode: -PversionCode=123 -PversionName=0.3.0
+val appVersionCode = (findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+val appVersionName = (findProperty("versionName") as String?)?.takeIf { it.isNotBlank() } ?: "0.2.0"
+
 android {
     namespace = "com.stlyz.jaenal"
     compileSdk = 37
@@ -13,8 +18,8 @@ android {
         applicationId = "com.stlyz.jaenal"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

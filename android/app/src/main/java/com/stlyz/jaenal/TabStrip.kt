@@ -46,6 +46,9 @@ fun TabStrip(
 ) {
     if (tabs.isEmpty()) return
     val stripLabel = stringResource(R.string.a11y_tabs)
+    // Hoisted: `semantics {}` is not a composable scope, so resource lookups
+    // have to happen before it.
+    val newTabLabel = stringResource(R.string.tab_new)
     Row(
         modifier = modifier
             .background(STRIP_BG)
@@ -104,7 +107,7 @@ fun TabStrip(
             modifier = Modifier
                 .clip(RoundedCornerShape(4.dp))
                 .clickable(onClick = onNew)
-                .semantics { contentDescription = stringResource(R.string.tab_new) }
+                .semantics { contentDescription = newTabLabel }
                 .padding(horizontal = 10.dp, vertical = 2.dp),
         )
     }

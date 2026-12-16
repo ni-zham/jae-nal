@@ -20,10 +20,18 @@ All notable changes to this project are documented here. The format follows
   explanation instead of crashing.
 - CI: `cargo fmt` / `clippy` / `test` plus a debug APK build and artifact upload.
 - R8 configuration that keeps JNI entry points.
+- Opt-in release signing via `android/keystore.properties` or `JAENAL_*`
+  environment variables; secrets never live in the repo.
+- `.github/workflows/release.yml`: tag push builds a signed APK and AAB and
+  attaches them to the GitHub release.
+- `Makefile` shortcuts and project docs: LICENSE (MIT), CONTRIBUTING, SECURITY.
 
 ### Changed
 
 - Snapshot header is now 7 ints (adds scroll offset and history length).
+- Toolchain pinned to AGP 9.5.3, Gradle 9.6.0, Kotlin 2.4.21 and Compose BOM
+  2026.12.00; built-in Kotlin support replaces the `kotlin-android` plugin.
+- Lint aborts debug builds on error; release builds are minified and shrunk.
 
 ## [0.2.0]
 
@@ -31,7 +39,7 @@ All notable changes to this project are documented here. The format follows
 
 - Scrollback ring buffer (2000 lines) with drag-to-scroll and a "jump to live"
   chip; typing snaps back to the live screen.
-- Alternate screen for `?47`, `?1002`, `?1047`, `?1049`, so `vim`, `less` and
+- Alternate screen for `?47`, `?1047`, `?1049`, so `vim`, `less` and
   `htop` restore the shell when they exit without polluting scrollback.
 
 ## [0.1.0]

@@ -85,6 +85,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         sessionId = id
         lastCols = cols
         lastRows = rows
+        lastBellCount = 0
         _exited.value = false
 
         pollJob?.cancel()
@@ -92,15 +93,13 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             while (isActive) {
                 val current = sessionId
                 if (current == 0L) break
-                when (val changed = NativeTerminal.nativePoll(current)) {
-                    -2 -> break
-                    in 1..Int.MAX_VALUE -> {
-                        val raw = NativeTerminal.nativeSnapshot(current)
-                        if (raw != null) {
-                            TerminalSnapshot.parse(raw)?.let { _snapshot.value = it }
-                        }
+                val polled = NativeTerminal.nativePoll(current)
+                if (polled == -2) break
+                if (polled > 0) {
+                    val raw = NativeTerminal.nativeSnapshot(current)
+                    if (raw != null) {
+                        TerminalSnapshot.parse(raw)?.let { _snapshot.value = it }
                     }
-                    else -> Unit
                 }
 
                 val bells = NativeTerminal.nativeBellCount(current)
@@ -111,6 +110,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
                 if (!NativeTerminal.nativeIsAlive(current)) {
                     _exited.value = true
+                    break
                 }
                 delay(FRAME_MS)
             }

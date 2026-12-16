@@ -112,13 +112,35 @@ cd ../android && gradle :app:assembleDebug
 non-fatal, so a missing Rust toolchain only means you have to build the `.so`
 yourself before packaging.
 
-> The Gradle wrapper JAR is not committed yet. Run `gradle wrapper --gradle-version 9.1`
+> The Gradle wrapper JAR is not committed yet. Run `gradle wrapper --gradle-version 9.6.0`
 > once in `android/` to get `./gradlew`; CI uses `gradle/actions/setup-gradle` instead.
 
 ```bash
 # host-side screen model tests (no Android needed)
 cd rust && cargo test
 ```
+
+Or use the `Makefile` shortcuts: `make rust-test`, `make apk`, `make aab`.
+
+### Release signing
+
+Release builds are signed only when credentials are present, so a plain clone
+still builds debug APKs with no secrets involved. Provide either
+`android/keystore.properties` (copy `keystore.properties.example`) or these
+environment variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `JAENAL_KEYSTORE` | absolute path to the `.jks` |
+| `JAENAL_KEYSTORE_PASSWORD` | store password |
+| `JAENAL_KEY_ALIAS` | key alias |
+| `JAENAL_KEY_PASSWORD` | key password |
+
+The `keystore.properties` file and every `*.jks` are git-ignored. Pushing a `v*`
+tag runs `.github/workflows/release.yml`, which takes the keystore from the
+`JAENAL_KEYSTORE_BASE64` secret (plus the three password/alias secrets), builds
+`assembleRelease` and `bundleRelease`, and attaches both to the GitHub release.
+Missing secrets degrade to an unsigned artifact instead of failing the run.
 
 ## Known gaps
 

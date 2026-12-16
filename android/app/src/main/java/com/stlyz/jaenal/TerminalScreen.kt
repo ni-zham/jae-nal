@@ -74,13 +74,6 @@ fun TerminalScreen(
     val rows = if (cellHeight > 0f) (viewSize.height / cellHeight).toInt() else 0
     val selectionActive = selection != null
 
-    fun cellAt(offset: Offset): Pair<Int, Int> {
-        if (cellWidth <= 0f || cellHeight <= 0f) return 0 to 0
-        val col = (offset.x / cellWidth).toInt().coerceIn(0, (cols - 1).coerceAtLeast(0))
-        val row = (offset.y / cellHeight).toInt().coerceIn(0, (rows - 1).coerceAtLeast(0))
-        return col to row
-    }
-
     LaunchedEffect(cols, rows) {
         if (cols > 0 && rows > 0) onGridSize(cols, rows)
     }
@@ -90,10 +83,20 @@ fun TerminalScreen(
             .background(Color(SURFACE))
             .clipToBounds()
             .onSizeChanged { viewSize = it }
-            .pointerInput(cellWidth, cellHeight, selectionActive) {
+            .pointerInput(cellWidth, cellHeight, selectionActive, viewSize) {
                 if (cellWidth <= 0f || cellHeight <= 0f) return@pointerInput
                 val slop = viewConfiguration.touchSlop
                 val longPressMs = viewConfiguration.longPressTimeoutMillis
+                // Grid dimensions are read from the live pointer scope so a
+                // rotation or IME resize during a gesture cannot skew the mapping.
+                val gridCols = (size.width / cellWidth).toInt().coerceAtLeast(1)
+                val gridRows = (size.height / cellHeight).toInt().coerceAtLeast(1)
+
+                fun cellAt(offset: Offset): Pair<Int, Int> {
+                    val col = (offset.x / cellWidth).toInt().coerceIn(0, gridCols - 1)
+                    val row = (offset.y / cellHeight).toInt().coerceIn(0, gridRows - 1)
+                    return col to row
+                }
 
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)

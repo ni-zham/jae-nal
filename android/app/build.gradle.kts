@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -23,6 +25,32 @@ android {
         compose = true
     }
 
+    // Release signing is opt-in: either android/keystore.properties (see
+    // keystore.properties.example) or JAENAL_KEYSTORE* environment variables.
+    // Without either, release builds stay unsigned so a plain clone can still
+    // build debug APKs without any secret on the machine.
+    val signingProps = Properties().apply {
+        val f = rootProject.file("keystore.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    fun signingValue(key: String, env: String): String? =
+        signingProps.getProperty(key) ?: System.getenv(env)
+
+    val keystorePath = signingValue("storeFile", "JAENAL_KEYSTORE")
+    val keystoreFile = keystorePath?.let { file(it) }
+    val signingReady = keystoreFile?.exists() == true
+
+    signingConfigs {
+        if (signingReady) {
+            create("release") {
+                storeFile = keystoreFile
+                storePassword = signingValue("storePassword", "JAENAL_KEYSTORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "JAENAL_KEY_ALIAS")
+                keyPassword = signingValue("keyPassword", "JAENAL_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
@@ -35,6 +63,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 

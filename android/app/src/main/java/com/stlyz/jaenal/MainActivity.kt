@@ -99,6 +99,8 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
     val bell by vm.bell.collectAsStateWithLifecycle()
     val title by vm.title.collectAsStateWithLifecycle()
     val clipboard by vm.clipboard.collectAsStateWithLifecycle()
+    val tabs by vm.tabs.collectAsStateWithLifecycle()
+    val activeTab by vm.activeTab.collectAsStateWithLifecycle()
 
     var fontSp by remember { mutableFloatStateOf(prefs.fontSp) }
     var ctrl by remember { mutableStateOf(false) }
@@ -197,6 +199,20 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
                 }
             },
             onSettings = { showSettings = true },
+        )
+
+        TabStrip(
+            tabs = tabs,
+            activeIndex = activeTab,
+            onSelect = { index ->
+                vm.selectTab(index)
+                focusRequester.requestFocus()
+            },
+            onClose = { index -> vm.closeTab(index) },
+            onNew = {
+                vm.newTab()
+                focusRequester.requestFocus()
+            },
         )
 
         Box(

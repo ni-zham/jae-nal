@@ -41,7 +41,8 @@ Deeper docs: [architecture](docs/ARCHITECTURE.md) and the
 | `rust/src/session.rs` | Session registry, background reader thread feeding the screen model, draining pending replies back to the PTY, dirty flag, ordered writes |
 | `rust/src/jni_api.rs` | JNI exports mirroring `NativeTerminal.java` |
 | `android/.../NativeTerminal.java` | `System.loadLibrary` (guarded) and the native declarations |
-| `android/.../TerminalViewModel.kt` | Session lifetime, 16 ms poll loop, ordered native calls, selection state, clipboard hand-off |
+| `android/.../TerminalViewModel.kt` | Session lifetime, tab list, 16 ms poll loop for the visible session, ordered native calls, selection state, clipboard hand-off |
+| `android/.../TabStrip.kt` | One chip per session: switch, close, new |
 | `android/.../TerminalScreen.kt` | Canvas renderer, monospace cell metrics, gesture arbitration (tap / scroll / select / pinch / mouse drag) |
 | `android/.../TerminalSnapshot.kt` | Snapshot decoder, codepoint and attribute readers, text extraction |
 | `android/.../TerminalSelection.kt` | Normalized cell range and per-row highlight math |
@@ -90,6 +91,9 @@ screen or 300 lines back.
 - Window title from `OSC 0` / `OSC 2`, shown in the top bar
 - `OSC 52` clipboard: a program can place text on the system clipboard; read
   requests are ignored on purpose
+- Multiple sessions in a tab strip: each tab is its own PTY with its own
+  scrollback, title and selection, and a hidden tab keeps running because the
+  core keeps parsing whether or not the UI is looking
 - `BEL` becomes a haptic tick
 
 **Interaction**
@@ -106,6 +110,7 @@ screen or 300 lines back.
 | Selection bar `Copy` | Copy the selected cells |
 | Top bar `−` / `+` | Change font size (8-22 sp, persisted) |
 | Top bar `⚙` | Settings: font size, clear scrollback |
+| Tab chip | Switch session, `×` closes it, `+` opens a new shell |
 
 **Accessibility and language**
 
@@ -119,6 +124,8 @@ screen or 300 lines back.
 - 31 behavioural tests for the VT parser, runnable on the host (`cargo test`)
 - JVM unit tests for the snapshot decoder and selection model, no device needed
   (`gradle :app:testDebugUnitTest`)
+- Compose instrumentation tests for the tab strip, run on a device with
+  `gradle :app:connectedDebugAndroidTest`
 - CI: `cargo fmt --check`, `clippy -D warnings`, `cargo test`, unit tests,
   cross-compile, and a debug APK artifact
 - Releases stamp `versionCode` from the commit count and `versionName` from the
@@ -190,23 +197,26 @@ Missing secrets degrade to an unsigned artifact instead of failing the run.
 
 - The shell is `/system/bin/sh`, a minimal mksh. A full userland means shipping
   your own binaries and bootstrap, like Termux does
-- One session at a time: no tabs, no split view, no detached sessions
+- Only the visible tab is polled, so a bell or title change in a background tab
+  shows up when you switch to it, not the instant it happens
+- Sessions do not survive the process: closing the app kills every shell, there
+  is no detach and no split view
 - IME composing text is reset on every keystroke, so predictive input is basic;
   autocorrect is deliberately left alone rather than silently rewriting input
 - Selection stays inside the visible grid; scrolling with a selection active
   moves the highlight with the text instead of extending it into scrollback
 - `OSC 8` hyperlinks are printed as plain text, not clickable
-- No Compose instrumentation or screenshot tests yet, so the gesture loop is
-  covered by the manual checklist in `CONTRIBUTING.md`
+- No screenshot tests and no test for the gesture loop, so touch handling is
+  still covered by the manual checklist in `CONTRIBUTING.md`
 
 The full protocol matrix, including what is intentionally missing, lives in
 [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Roadmap
 
-1. Session tabs with a saved profile per tab
-2. `OSC 8` hyperlinks and tap-to-open
-3. Compose UI tests (`createComposeRule`) for gestures and the selection bar
+1. `OSC 8` hyperlinks and tap-to-open
+2. Detach and restore sessions, so a tab survives leaving the app
+3. Compose UI tests for gestures and the selection bar, plus screenshot tests
 4. Font family picker, shipped `xterm-256color` terminfo, bell sound option
 5. Optional: bundle a small userland so `ls`, `grep`, `git` exist
 

@@ -20,6 +20,11 @@
     <string name="shell_exited">Shell keluar</string>
     <string name="scroll_back_chip">%1$d baris ke atas, kembali ke bawah</string>
 
+    <string name="tab_default">shell %1$d</string>
+    <string name="tab_new">Tab baru</string>
+    <string name="tab_close">Tutup tab %1$d</string>
+    <string name="a11y_tabs">Tab terminal</string>
+
     <string name="native_missing_title">libjaenal_core.so tidak bisa dimuat</string>
     <string name="native_missing_body">Build ulang dengan `cd rust &amp;&amp; ./build-android.sh`, lalu pastikan ABI perangkat ada di rust/target/jniLibs (arm64-v8a untuk HP modern).</string>
 

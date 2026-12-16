@@ -20,6 +20,11 @@
     <string name="shell_exited">Shell exited</string>
     <string name="scroll_back_chip">%1$d lines up, back to bottom</string>
 
+    <string name="tab_default">shell %1$d</string>
+    <string name="tab_new">New tab</string>
+    <string name="tab_close">Close tab %1$d</string>
+    <string name="a11y_tabs">Terminal tabs</string>
+
     <string name="native_missing_title">libjaenal_core.so cannot be loaded</string>
     <string name="native_missing_body">Rebuild with `cd rust &amp;&amp; ./build-android.sh`, then check that the device ABI exists in rust/target/jniLibs (arm64-v8a on modern phones).</string>
 

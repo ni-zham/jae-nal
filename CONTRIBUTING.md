@@ -25,6 +25,7 @@ cargo test
 cd ../android
 gradle :app:testDebugUnitTest # JVM tests: snapshot decoder, selection model
 gradle :app:assembleDebug     # or ./gradlew once the wrapper is generated
+gradle :app:connectedDebugAndroidTest  # Compose tests, needs a device
 ```
 
 ## Conventions
@@ -73,6 +74,10 @@ touches gestures or the PTY:
 | `printf '中文 😀\n'` | one glyph per character, no `?`, no half cell at the margin |
 | `printf '\033]52;c;%s\007' "$(printf hello | base64)"` | `hello` lands in the clipboard |
 | Double tap a path, triple tap a line | word and line selected with handles visible |
+| `+` twice, then run `sleep 5` in one tab | the other tab stays responsive, switching back shows the finished command |
+| Close the active tab with `×` | neighbour becomes active, its scrollback is intact |
+| Close the last tab | a fresh shell opens instead of an empty screen |
+| Leave a tab in `vim` and come back | the screen is exactly as it was, no repaint gap |
 | Rotate during scrollback | grid reflows, no crash, shell keeps running |
 | TalkBack on, focus the grid | column and row count announced |
 | Switch the device language to Indonesian | every label changes, none stays English |

@@ -5,7 +5,7 @@ lives in Rust, everything that must be pretty lives in Compose, and the seam
 between them is a single `IntArray`.
 
 ```
-Compose UI  (Kotlin)   MainActivity, TerminalScreen, TerminalKeyBar, SettingsDialog
+Compose UI  (Kotlin)   MainActivity, TerminalScreen, TabStrip, TerminalKeyBar
      |                  gesture arbitration, drawing, clipboard, IME
      v
 JNI bridge  (Java)     NativeTerminal: 13 static natives, guarded loadLibrary
@@ -28,8 +28,8 @@ Core  (Rust)           jni_api -> session -> { pty, vt }
 
 | Thread | Owns | Notes |
 | --- | --- | --- |
-| Compose main | snapshot, selection, title, bell state | never calls JNI directly |
-| `Dispatchers.Default` poll loop | `nativePoll` / `nativeSnapshot` | 16 ms frame budget |
+| Compose main | snapshot, selection, title, bell, tab list | never calls JNI directly |
+| `Dispatchers.Default` poll loop | `nativePoll` / `nativeSnapshot` for the visible session | 16 ms frame budget, one loop for the whole app |
 | `ptyDispatcher` (IO, parallelism 1) | `nativeWrite`, `nativeScroll`, `nativeMouse`, resize | serialised so keystrokes keep order |
 | Reader thread (Rust) | PTY master read | feeds the screen model, answers `CSI 6n` and mouse-mode queries directly, flips `dirty` |
 
@@ -40,6 +40,27 @@ title and clipboard strings only cross JNI when their version counters move.
 Replies to the child (`CSI 6n`, mouse reports) never touch the UI thread: the
 reader thread that already parses the bytes drains the screen's pending reply
 buffer back into the PTY master, which keeps ordering correct by construction.
+
+## Sessions and tabs
+
+A session is a native id: `session::start` returns it, every other call takes it
+as the first argument, and the Rust registry owns the PTY and the screen model.
+That is why tabs are a UI concept only.
+
+| Layer | What a tab means |
+| --- | --- |
+| Compose | `TerminalTab(id, title, exited)` in `TerminalViewModel.tabs`, plus an active index |
+| ViewModel | one poll loop at a time, retargeted on switch; hidden sessions are not polled |
+| Rust | one registry entry, one reader thread, one `Screen`, one `Pty` per id |
+
+A hidden tab costs nothing: its reader thread keeps feeding the screen model, so
+its scrollback and cursor are current when the UI comes back. Switching sets a
+`needFreshFrame` flag, because `nativePoll` may legitimately answer "unchanged"
+for a session nobody has looked at, and the renderer still needs a grid.
+
+Closing a tab stops its session, drops its selection and moves the active index
+to the neighbour. Closing the last tab opens a fresh one, so the app never sits
+on an empty screen.
 
 ## Snapshot contract
 
@@ -88,6 +109,8 @@ lifted, decaying at 0.92 per 16 ms frame until it is below 0.15 px/ms.
   screen, wide and zero-width cells, mouse encoding (press, drag, hover, SGR and
   legacy), DSR replies, origin mode, `OSC 52`, titles and mode flags.
   `cargo test` needs no Android anything.
+* `android/app/src/androidTest` holds Compose tests for the tab strip. They need
+  a device or an emulator (`connectedDebugAndroidTest`), so CI does not run them.
 * `android/app/src/test` holds 15 JVM tests for the snapshot decoder, the text
   extraction (including wide cells and astral codepoints) and the selection
   model, which are pure Kotlin. `gradle :app:testDebugUnitTest` runs them on CI

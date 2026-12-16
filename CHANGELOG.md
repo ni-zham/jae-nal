@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Multiple sessions: a tab strip above the terminal, one PTY per tab, `+` for a
+  new shell and `×` to close one. Each tab keeps its own scrollback, cursor
+  position, title and selection, and a hidden tab keeps running because the core
+  parses regardless of who is looking.
+- Compose instrumentation tests for the tab strip
+  (`gradle :app:connectedDebugAndroidTest`).
 - Device status report: `CSI 5n` answers `ESC [ 0 n`, `CSI 6n` answers with the
   real cursor position (`ESC [ row ; col R`), so editors and progress bars stop
   guessing where the cursor is.

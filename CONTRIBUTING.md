@@ -45,11 +45,16 @@ gradle :app:assembleDebug     # or ./gradlew once the wrapper is generated
 Two automated layers, both host-only:
 
 - `rust/src/vt.rs` under `#[cfg(test)]`: the parser, colours, scrollback,
-  alternate screen, mouse encoding, OSC titles and mode flags.
-- `android/app/src/test`: the snapshot decoder and the selection model, which are
-  pure Kotlin, so `gradle :app:testDebugUnitTest` needs no device or `.so`.
+  alternate screen, wide and zero-width cells, mouse encoding, DSR replies,
+  origin mode, `OSC 52`, titles and mode flags (31 tests).
+- `android/app/src/test`: the snapshot decoder, text extraction and the selection
+  model, which are pure Kotlin, so `gradle :app:testDebugUnitTest` needs no device
+  or `.so` (15 tests).
 
-Add a test with every escape-sequence or snapshot change. The pieces that cannot
+Add a test with every escape-sequence or snapshot change. The snapshot header is
+12 ints today; if you add a field, bump `SNAPSHOT_HEADER` in `rust/src/jni_api.rs`,
+`HEADER` in `TerminalSnapshot.kt` and both docs in the same commit, otherwise the
+decoder rejects the array and the screen stays blank. The pieces that cannot
 be tested yet are manual, so check these on a device before opening a PR that
 touches gestures or the PTY:
 
@@ -62,8 +67,15 @@ touches gestures or the PTY:
 | `vim`, arrows | cursor moves, no `[A` printed |
 | `vim`, `i`, paste multiline | text inserted as one block, no auto-indent mess |
 | `htop`, tap on a menu item | item activates |
+| `htop`, drag on the list | selection follows the finger, scrollback does not move |
 | `printf '\a'` | one vibration |
+| `printf '\033[6n'` then `cat -v` | the answer `^[[<row>;<col>R` appears |
+| `printf '中文 😀\n'` | one glyph per character, no `?`, no half cell at the margin |
+| `printf '\033]52;c;%s\007' "$(printf hello | base64)"` | `hello` lands in the clipboard |
+| Double tap a path, triple tap a line | word and line selected with handles visible |
 | Rotate during scrollback | grid reflows, no crash, shell keeps running |
+| TalkBack on, focus the grid | column and row count announced |
+| Switch the device language to Indonesian | every label changes, none stays English |
 
 ## Scope
 

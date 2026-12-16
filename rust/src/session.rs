@@ -134,15 +134,32 @@ pub fn mouse(id: i64, kind: i32, col: i32, row: i32) {
         Some(session) => session,
         None => return,
     };
-    let encoded = {
+    let (encoded, app_cursor) = {
         let screen = session.screen.lock().unwrap();
-        screen.encode_mouse(kind as u8, col.max(0) as usize, row.max(0) as usize)
+        (
+            screen.encode_mouse(kind as u8, col.max(0) as usize, row.max(0) as usize),
+            screen.app_cursor(),
+        )
     };
     let payload = match encoded {
         Some(bytes) => bytes,
         None => match kind {
-            2 => b"\x1b[A".to_vec(),
-            3 => b"\x1b[B".to_vec(),
+            // Wheel fallback in a full-screen app has to honour DECCKM, or
+            // `less`/`vim` see the wrong key codes.
+            2 => {
+                if app_cursor {
+                    b"\x1bOA".to_vec()
+                } else {
+                    b"\x1b[A".to_vec()
+                }
+            }
+            3 => {
+                if app_cursor {
+                    b"\x1bOB".to_vec()
+                } else {
+                    b"\x1b[B".to_vec()
+                }
+            }
             _ => return,
         },
     };
@@ -151,6 +168,17 @@ pub fn mouse(id: i64, kind: i32, col: i32, row: i32) {
         let _ = pty.write_all(&payload);
     }
     session.dirty.store(true, Ordering::SeqCst);
+}
+
+/// Window title last set through OSC 0 or OSC 2.
+pub fn title(id: i64) -> String {
+    match get(id) {
+        Some(session) => {
+            let screen = session.screen.lock().unwrap();
+            screen.title().to_string()
+        }
+        None => String::new(),
+    }
 }
 
 pub fn bell_count(id: i64) -> i32 {

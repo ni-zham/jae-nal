@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -53,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -88,6 +90,7 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
     val exited by vm.exited.collectAsStateWithLifecycle()
     val selection by vm.selection.collectAsStateWithLifecycle()
     val bell by vm.bell.collectAsStateWithLifecycle()
+    val title by vm.title.collectAsStateWithLifecycle()
 
     var fontSp by remember { mutableFloatStateOf(prefs.fontSp) }
     var ctrl by remember { mutableStateOf(false) }
@@ -98,15 +101,29 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
         if (bell > 0) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
     }
 
+    val appCursor = snapshot?.appCursor == true
+    val bracketedPaste = snapshot?.bracketedPaste == true
+
+    fun sendRaw(text: String) {
+        if (text.isNotEmpty()) vm.send(text)
+    }
+
     fun emit(text: String) {
         if (text.isEmpty()) return
         if (ctrl && text.length == 1) {
             ctrl = false
             val control = ((text[0].uppercaseChar().code) and 0x1F).toChar()
-            vm.send(control.toString())
+            sendRaw(control.toString())
         } else {
-            vm.send(text.replace('\n', '\r'))
+            sendRaw(text.replace('\n', '\r'))
         }
+    }
+
+    fun zoom(delta: Int) {
+        val next = (fontSp + delta).coerceIn(Prefs.MIN_FONT_SP, Prefs.MAX_FONT_SP)
+        if (next == fontSp) return
+        fontSp = next
+        prefs.fontSp = next
     }
 
     Column(
@@ -115,16 +132,28 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
             .background(Color(0xFF101014))
             .windowInsetsPadding(WindowInsets.systemBars)
             .imePadding()
-            .onPreviewKeyEvent { event -> handleHardwareKey(event) { emit(it) } },
+            .onPreviewKeyEvent { event -> handleHardwareKey(event, appCursor) { emit(it) } },
     ) {
         TopBar(
+            title = title,
             fontSp = fontSp,
             onFontStep = { delta ->
                 val next = (fontSp + delta).coerceIn(Prefs.MIN_FONT_SP, Prefs.MAX_FONT_SP)
                 fontSp = next
                 prefs.fontSp = next
             },
-            onPaste = { pasteText(context)?.let { emit(it) } },
+            onPaste = {
+                val text = pasteText(context)
+                if (!text.isNullOrEmpty()) {
+                    // Bracketed paste keeps newlines literal and stops the shell
+                    // from seeing the pasted text as typed input.
+                    if (bracketedPaste) {
+                        sendRaw("\u001b[200~" + text + "\u001b[201~")
+                    } else {
+                        emit(text)
+                    }
+                }
+            },
             onSettings = { showSettings = true },
         )
 
@@ -149,6 +178,7 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
                     vm.beginSelection(col, row)
                 },
                 onSelectDrag = vm::extendSelection,
+                onZoom = { delta -> zoom(delta) },
             )
 
             val scrolledBack = snapshot?.scrollOffset ?: 0
@@ -185,7 +215,13 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
 
         TerminalKeyBar(
             ctrlActive = ctrl,
-            onKey = { key -> if (key.toggle) ctrl = !ctrl else emit(key.sequence) },
+            onKey = { key ->
+                when {
+                    key.toggle -> ctrl = !ctrl
+                    appCursor -> emit(key.appCursorSequence ?: key.sequence)
+                    else -> emit(key.sequence)
+                }
+            },
         )
 
         HiddenInput(
@@ -213,6 +249,7 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
 
 @Composable
 private fun TopBar(
+    title: String,
     fontSp: Float,
     onFontStep: (Float) -> Unit,
     onPaste: () -> Unit,
@@ -226,10 +263,13 @@ private fun TopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "jae-nal",
+            text = title.ifEmpty { "jae-nal" },
             color = Color(0xFF86E8DE),
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 150.dp),
         )
         Spacer(Modifier.weight(1f))
         BarAction("\u2212") { onFontStep(-1f) }
@@ -275,17 +315,21 @@ private fun SelectionBar(onCopy: () -> Unit, onSelectAll: () -> Unit, onCancel: 
     }
 }
 
-private fun handleHardwareKey(event: KeyEvent, emit: (String) -> Unit): Boolean {
+private fun handleHardwareKey(
+    event: KeyEvent,
+    appCursor: Boolean,
+    emit: (String) -> Unit,
+): Boolean {
     if (event.type != KeyEventType.KeyDown) return false
     val sequence = when (event.key) {
         Key.Enter, Key.NumPadEnter -> "\r"
         Key.Backspace -> "\u007f"
         Key.Escape -> "\u001b"
         Key.Tab -> "\t"
-        Key.DirectionUp -> "\u001b[A"
-        Key.DirectionDown -> "\u001b[B"
-        Key.DirectionLeft -> "\u001b[D"
-        Key.DirectionRight -> "\u001b[C"
+        Key.DirectionUp -> if (appCursor) "\u001bOA" else "\u001b[A"
+        Key.DirectionDown -> if (appCursor) "\u001bOB" else "\u001b[B"
+        Key.DirectionLeft -> if (appCursor) "\u001bOD" else "\u001b[D"
+        Key.DirectionRight -> if (appCursor) "\u001bOC" else "\u001b[C"
         else -> null
     } ?: return false
     emit(sequence)

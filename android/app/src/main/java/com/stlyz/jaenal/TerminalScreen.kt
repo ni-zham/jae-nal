@@ -17,17 +17,33 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.awaitEachGesture
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 
 private val SURFACE = 0xFF101014.toInt()
 private val DEFAULT_FG = 0xFFD4D4D4.toInt()
 private val SELECTION = 0xFF2E7D74.toInt()
+
+/** Smallest release velocity (px/ms) that still counts as a fling. */
+private const val MIN_FLING = 0.15f
+private const val FLING_DECAY = 0.92f
+private const val FRAME_MS = 16f
+
+/** One fling animation request; `stamp` makes repeated equal velocities distinct. */
+private data class FlingRequest(val velocity: Float, val stamp: Long)
+
+private fun pointerSpan(changes: List<PointerInputChange>): Float {
+    if (changes.size < 2) return 0f
+    return (changes[0].position - changes[1].position).getDistance()
+}
 
 /**
  * Draws the character grid with the platform text stack: one `drawText` call per
@@ -48,6 +64,7 @@ fun TerminalScreen(
     onTap: (col: Int, row: Int) -> Unit = { _, _ -> },
     onLongPress: (col: Int, row: Int) -> Unit = { _, _ -> },
     onSelectDrag: (col: Int, row: Int) -> Unit = { _, _ -> },
+    onZoom: (Int) -> Unit = {},
 ) {
     val density = LocalDensity.current
     val textPx = with(density) { fontSp.sp.toPx() }
@@ -78,6 +95,25 @@ fun TerminalScreen(
         if (cols > 0 && rows > 0) onGridSize(cols, rows)
     }
 
+    var flingRequest by remember { mutableStateOf<FlingRequest?>(null) }
+
+    LaunchedEffect(flingRequest) {
+        val request = flingRequest ?: return@LaunchedEffect
+        var velocity = request.velocity
+        var carry = 0f
+        while (abs(velocity) > MIN_FLING) {
+            carry += velocity * FRAME_MS / cellHeight
+            val lines = carry.toInt()
+            if (lines != 0) {
+                carry -= lines
+                onScroll(lines)
+            }
+            velocity *= FLING_DECAY
+            delay(FRAME_MS.toLong())
+        }
+        flingRequest = null
+    }
+
     Canvas(
         modifier = modifier
             .background(Color(SURFACE))
@@ -101,11 +137,14 @@ fun TerminalScreen(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val startCell = cellAt(down.position)
-                    // 0 = undecided, 1 = scrolling, 2 = selecting
+                    // 0 = undecided, 1 = scrolling, 2 = selecting, 3 = zoom
                     var mode = 0
                     var scrollAccum = 0f
-                    var lastPosition = down.position
                     var lastCell = startCell
+                    var lastY = down.position.y
+                    var lastMs = down.uptimeMillis
+                    var velocity = 0f
+                    var lastSpan = 0f
 
                     while (true) {
                         val event = if (mode == 0) {
@@ -120,10 +159,30 @@ fun TerminalScreen(
                             continue
                         }
 
+                        // A second finger turns the gesture into a font zoom, so
+                        // it never fights with scroll or selection.
+                        if (event.changes.size >= 2) {
+                            val span = pointerSpan(event.changes)
+                            if (mode != 3) {
+                                mode = 3
+                                lastSpan = span
+                            } else if (lastSpan > 0f) {
+                                val delta = span - lastSpan
+                                if (abs(delta) > cellWidth * 3f) {
+                                    onZoom(if (delta > 0f) 1 else -1)
+                                    lastSpan = span
+                                }
+                            }
+                            event.changes.forEach { it.consume() }
+                            continue
+                        }
+
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
                             if (mode == 0) {
                                 onTap(startCell.first, startCell.second)
+                            } else if (mode == 1 && abs(velocity) > MIN_FLING) {
+                                flingRequest = FlingRequest(velocity, change.uptimeMillis)
                             }
                             change.consume()
                             break
@@ -142,12 +201,15 @@ fun TerminalScreen(
 
                         when (mode) {
                             1 -> {
-                                scrollAccum += change.position.y - lastPosition.y
+                                val dy = change.position.y - lastY
+                                scrollAccum += dy
                                 val lines = (scrollAccum / cellHeight).toInt()
                                 if (lines != 0) {
                                     scrollAccum -= lines * cellHeight
                                     onScroll(lines)
                                 }
+                                val dt = (change.uptimeMillis - lastMs).coerceAtLeast(1L)
+                                velocity = velocity * 0.6f + (dy / dt) * 0.4f
                             }
                             2 -> {
                                 val cell = cellAt(change.position)
@@ -158,7 +220,8 @@ fun TerminalScreen(
                             }
                         }
 
-                        lastPosition = change.position
+                        lastY = change.position.y
+                        lastMs = change.uptimeMillis
                         change.consume()
                     }
                 }

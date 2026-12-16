@@ -31,6 +31,10 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     private val _bell = MutableStateFlow(0)
     val bell: StateFlow<Int> = _bell.asStateFlow()
 
+    /** Title the child set with OSC 0 / OSC 2, empty when it never did. */
+    private val _title = MutableStateFlow("")
+    val title: StateFlow<String> = _title.asStateFlow()
+
     val nativeAvailable: Boolean = NativeTerminal.AVAILABLE
 
     private var sessionId: Long = 0L
@@ -38,6 +42,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     private var lastCols = 0
     private var lastRows = 0
     private var lastBellCount = 0
+    private var lastTitleVersion = -1
     private var selectionAnchor: Pair<Int, Int>? = null
 
     /** Serialises native calls so keystrokes keep their order. */
@@ -86,6 +91,8 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         lastCols = cols
         lastRows = rows
         lastBellCount = 0
+        lastTitleVersion = -1
+        _title.value = ""
         _exited.value = false
 
         pollJob?.cancel()
@@ -97,8 +104,15 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                 if (polled == -2) break
                 if (polled > 0) {
                     val raw = NativeTerminal.nativeSnapshot(current)
-                    if (raw != null) {
-                        TerminalSnapshot.parse(raw)?.let { _snapshot.value = it }
+                    val parsed = raw?.let { TerminalSnapshot.parse(it) }
+                    if (parsed != null) {
+                        _snapshot.value = parsed
+                        // The title string only crosses JNI when it actually
+                        // changed, so the 60 Hz poll stays allocation free.
+                        if (parsed.titleVersion != lastTitleVersion) {
+                            lastTitleVersion = parsed.titleVersion
+                            _title.value = NativeTerminal.nativeTitle(current) ?: ""
+                        }
                     }
                 }
 

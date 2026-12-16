@@ -20,6 +20,9 @@ pub const MOUSE_ENABLED: u16 = 1 << 0;
 /// SGR extended encoding is on (`?1006`).
 pub const MOUSE_SGR: u16 = 1 << 1;
 
+/// Longest OSC payload kept for title parsing; longer ones are truncated.
+const OSC_LIMIT: usize = 1024;
+
 const MAX_PARAMS: usize = 16;
 const HISTORY_LIMIT: usize = 2000;
 
@@ -90,6 +93,11 @@ pub struct Screen {
     saved_buffer: Option<SavedBuffer>,
     bell_count: u64,
     mouse_flags: u16,
+    app_cursor: bool,
+    bracketed_paste: bool,
+    title: String,
+    title_version: u32,
+    osc_buf: Vec<u8>,
 }
 
 impl Screen {
@@ -124,6 +132,11 @@ impl Screen {
             saved_buffer: None,
             bell_count: 0,
             mouse_flags: 0,
+            app_cursor: false,
+            bracketed_paste: false,
+            title: String::new(),
+            title_version: 0,
+            osc_buf: Vec::new(),
         };
         s.hard_reset();
         s
@@ -174,6 +187,9 @@ impl Screen {
         out.push(cy as i32);
         out.push(self.scroll_offset as i32);
         out.push(self.history.len() as i32);
+        out.push(if self.app_cursor { 1 } else { 0 });
+        out.push(if self.bracketed_paste { 1 } else { 0 });
+        out.push(self.title_version as i32);
 
         for y in 0..self.rows {
             for x in 0..self.cols {
@@ -338,17 +354,19 @@ impl Screen {
             State::Csi => self.csi(b),
             State::Osc => {
                 if b == 0x07 {
-                    self.state = State::Ground;
+                    self.finish_osc();
                 } else if b == 0x1b {
                     self.state = State::OscEsc;
+                } else if self.osc_buf.len() < OSC_LIMIT {
+                    self.osc_buf.push(b);
                 }
             }
             State::OscEsc => {
-                self.state = if b == b'\\' {
-                    State::Ground
+                if b == b'\\' {
+                    self.finish_osc();
                 } else {
-                    State::Osc
-                };
+                    self.state = State::Osc;
+                }
             }
             State::Charset => self.state = State::Ground,
         }
@@ -361,7 +379,10 @@ impl Screen {
                 self.reset_params();
                 self.state = State::Csi;
             }
-            b']' => self.state = State::Osc,
+            b']' => {
+                self.osc_buf.clear();
+                self.state = State::Osc;
+            }
             b'(' | b')' | b'*' | b'+' => self.state = State::Charset,
             b'7' => {
                 self.saved_cx = self.cx;
@@ -506,7 +527,9 @@ impl Screen {
         }
         for i in 0..n {
             match self.params[i] {
+                1 => self.app_cursor = on,
                 25 => self.cursor_visible = on,
+                2004 => self.bracketed_paste = on,
                 1000 | 1002 | 1003 => {
                     if on {
                         self.mouse_flags |= MOUSE_ENABLED;
@@ -904,6 +927,49 @@ impl Screen {
         self.mouse_flags
     }
 
+    /// OSC 0 (icon + title) and OSC 2 (title) are the only sequences the model
+    /// keeps; everything else is dropped once its terminator arrives.
+    fn finish_osc(&mut self) {
+        self.state = State::Ground;
+        let raw = std::mem::take(&mut self.osc_buf);
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let (kind, body) = match text.split_once(';') {
+            Some(parts) => parts,
+            None => return,
+        };
+        if kind != "0" && kind != "2" {
+            return;
+        }
+        let cleaned: String = body.chars().filter(|c| !c.is_control()).collect();
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() || self.title == trimmed {
+            return;
+        }
+        self.title.clear();
+        self.title.push_str(trimmed);
+        self.title_version = self.title_version.wrapping_add(1);
+    }
+
+    /// Application cursor keys (`DECCKM`): arrows become `ESC O A` instead of
+    /// `ESC [ A`, which is what readline and vim expect in insert/screen mode.
+    pub fn app_cursor(&self) -> bool {
+        self.app_cursor
+    }
+
+    /// Bracketed paste (`?2004`): the client must wrap pasted text in
+    /// `ESC [ 200 ~` ... `ESC [ 201 ~`.
+    pub fn bracketed_paste(&self) -> bool {
+        self.bracketed_paste
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn title_version(&self) -> u32 {
+        self.title_version
+    }
+
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.scroll_offset = 0;
@@ -964,6 +1030,9 @@ impl Screen {
         self.saved_buffer = None;
         self.bell_count = 0;
         self.mouse_flags = 0;
+        self.app_cursor = false;
+        self.bracketed_paste = false;
+        self.osc_buf.clear();
         for c in self.cells.iter_mut() {
             *c = Cell::blank(DEFAULT_BG);
         }
@@ -1187,5 +1256,66 @@ mod tests {
         let mut s = Screen::new(10, 2);
         s.feed(b"\x1b[?25l");
         assert_eq!(s.cursor().2, false);
+    }
+
+    #[test]
+    fn application_cursor_keys() {
+        let mut s = Screen::new(10, 2);
+        assert!(!s.app_cursor());
+        s.feed(b"\x1b[?1h");
+        assert!(s.app_cursor());
+        s.feed(b"\x1b[?1l");
+        assert!(!s.app_cursor());
+        // A hard reset drops the mode as well.
+        s.feed(b"\x1b[?1h\x1bc");
+        assert!(!s.app_cursor());
+    }
+
+    #[test]
+    fn bracketed_paste_mode() {
+        let mut s = Screen::new(10, 2);
+        assert!(!s.bracketed_paste());
+        s.feed(b"\x1b[?2004h");
+        assert!(s.bracketed_paste());
+        s.feed(b"\x1b[?2004l");
+        assert!(!s.bracketed_paste());
+    }
+
+    #[test]
+    fn osc_title_with_bel_and_st() {
+        let mut s = Screen::new(10, 2);
+        assert_eq!(s.title(), "");
+        s.feed(b"\x1b]0;shell \x07");
+        assert_eq!(s.title(), "shell");
+        assert_eq!(s.title_version(), 1);
+        // Same title again: no version bump, so the UI does not re-render.
+        s.feed(b"\x1b]2;shell\x07");
+        assert_eq!(s.title_version(), 1);
+        // ST terminator, and a title that arrives with colour bytes in it.
+        s.feed(b"\x1b]2;vim file\x1b\\");
+        assert_eq!(s.title(), "vim file");
+        assert_eq!(s.title_version(), 2);
+    }
+
+    #[test]
+    fn osc_non_title_kinds_are_ignored() {
+        let mut s = Screen::new(10, 2);
+        s.feed(b"\x1b]10;rgb:ffff/ffff/ffff\x07");
+        assert_eq!(s.title(), "");
+        assert_eq!(s.title_version(), 0);
+    }
+
+    #[test]
+    fn snapshot_header_exposes_modes() {
+        let mut s = Screen::new(3, 2);
+        s.feed(b"\x1b[?1h\x1b[?2004h");
+        let mut out = Vec::new();
+        s.export(&mut out);
+        assert_eq!(out.len(), 10 + 3 * 2 * 4);
+        assert_eq!(out[0], 3);
+        assert_eq!(out[1], 2);
+        assert_eq!(out[7], 1);
+        assert_eq!(out[8], 1);
+        assert_eq!(out[9], 0);
     }
 }

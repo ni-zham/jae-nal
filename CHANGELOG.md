@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Application cursor keys (`?1` / `DECCKM`): arrows follow the mode the child
+  asked for, in the key bar and on hardware keyboards.
+- Bracketed paste (`?2004`) for clipboard input.
+- Window title from `OSC 0` / `OSC 2`, shown in the top bar and only fetched over
+  JNI when its version counter changes.
+- Fling inertia when a scroll gesture is released.
+- Pinch to change the font size.
+- 8 JVM unit tests for the snapshot decoder and selection model, wired into CI.
+- `docs/ARCHITECTURE.md`, `docs/PROTOCOL.md`, issue templates and a code of
+  conduct.
 - Long-press selection over the grid, with Copy / Select all / Cancel.
 - Paste from the clipboard via the top bar, plus a Ctrl modifier for the IME.
 - Mouse reporting (`?1000`, `?1002`, `?1003`, `?1006`) so taps drive `htop`
@@ -28,7 +38,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- Snapshot header is now 7 ints (adds scroll offset and history length).
+- Snapshot header is now 10 ints: scroll offset, history length, `DECCKM`,
+  bracketed paste and title version.
 - Toolchain pinned to AGP 9.5.3, Gradle 9.6.0, Kotlin 2.4.21 and Compose BOM
   2026.12.00; built-in Kotlin support replaces the `kotlin-android` plugin.
 - Lint aborts debug builds on error; release builds are minified and shrunk.

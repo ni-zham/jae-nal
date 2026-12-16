@@ -1,0 +1,28 @@
+name: Feature request
+description: A missing escape sequence, gesture or setting
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What breaks today
+      description: The program and what it does wrong, not just the sequence name
+      placeholder: "`less` stays on the alternate screen after quitting, so the prompt is gone"
+    validations:
+      required: true
+  - type: input
+    id: sequence
+    attributes:
+      label: Escape sequence or API involved
+      placeholder: "DECSTBM ?6, OSC 52, CSI 6n"
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workaround you use now
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: Fits the missing list in docs/PROTOCOL.md
+        - label: Needs a new dependency or shipped binary

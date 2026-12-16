@@ -27,6 +27,9 @@ core "did anything change?" and, if so, pulls a flat grid of cells. The renderer
 draws one `drawText` per run of identically styled cells, which keeps it cheap at
 60 Hz.
 
+Deeper docs: [architecture](docs/ARCHITECTURE.md) and the
+[supported protocol](docs/PROTOCOL.md).
+
 ## Layout
 
 | Path | What it is |
@@ -37,16 +40,17 @@ draws one `drawText` per run of identically styled cells, which keeps it cheap a
 | `rust/src/jni_api.rs` | JNI exports mirroring `NativeTerminal.java` |
 | `android/.../NativeTerminal.java` | `System.loadLibrary` (guarded) and the native declarations |
 | `android/.../TerminalViewModel.kt` | Session lifetime, 16 ms poll loop, ordered native calls, selection state |
-| `android/.../TerminalScreen.kt` | Canvas renderer, monospace cell metrics, gesture resolution |
+| `android/.../TerminalScreen.kt` | Canvas renderer, monospace cell metrics, gesture arbitration (tap / scroll / select / pinch) |
 | `android/.../TerminalSelection.kt` | Normalized cell range and per-row highlight math |
 | `android/.../MainActivity.kt` | Top bar, settings wiring, clipboard, haptics, hardware keys |
 | `android/.../TerminalKeyBar.kt` | Esc / Tab / Ctrl / arrows / symbols the soft keyboard cannot send |
 | `android/.../Prefs.kt` | Font size persistence |
 
-Snapshot format (`int[]`, 4 ints per cell after a 7 int header):
+Snapshot format (`int[]`, 4 ints per cell after a 10 int header):
 
 ```
 [cols, rows, cursorVisible, cursorX, cursorY, scrollOffset, historyLen,
+ appCursor, bracketedPaste, titleVersion,
  (codepoint, fg, bg, attr) * cols * rows]
 ```
 
@@ -67,6 +71,11 @@ knows whether you are looking at the live screen or 300 lines back.
   the shell without polluting scrollback
 - Mouse reporting (`?1000`, `?1002`, `?1003`, `?1006`) including SGR and legacy
   encodings; taps drive `htop`
+- Application cursor keys (`?1` / `DECCKM`), so arrows work inside `vim` and
+  `less` instead of printing `[A`
+- Bracketed paste (`?2004`): pasted text arrives as one block, unshell-like
+  newlines stay literal
+- Window title from `OSC 0` / `OSC 2`, shown in the top bar
 - `BEL` becomes a haptic tick
 
 **Interaction**
@@ -74,8 +83,9 @@ knows whether you are looking at the live screen or 300 lines back.
 | Gesture | Action |
 | --- | --- |
 | Tap | Focus the keyboard, and click for mouse-aware apps |
-| Drag | Scroll the scrollback |
+| Drag | Scroll the scrollback, with fling inertia on release |
 | Long press | Start a selection; drag to extend |
+| Pinch | Change the font size, persisted like the top bar buttons |
 | Top bar `Paste` | Send the clipboard to the shell |
 | Selection bar `Copy` | Copy the selected cells |
 | Top bar `−` / `+` | Change font size (8-22 sp, persisted) |
@@ -83,9 +93,11 @@ knows whether you are looking at the live screen or 300 lines back.
 
 **Engineering**
 
-- 18 behavioural tests for the VT parser, runnable on the host (`cargo test`)
-- CI: `cargo fmt --check`, `clippy -D warnings`, `cargo test`, cross-compile, and a
-  debug APK artifact
+- 23 behavioural tests for the VT parser, runnable on the host (`cargo test`)
+- JVM unit tests for the snapshot decoder and selection model, no device needed
+  (`gradle :app:testDebugUnitTest`)
+- CI: `cargo fmt --check`, `clippy -D warnings`, `cargo test`, unit tests,
+  cross-compile, and a debug APK artifact
 - Release builds run R8 with a keep rule for JNI entry points
 - Guarded native load: a missing or ABI-mismatched `.so` shows an explanation
   instead of crashing
@@ -145,16 +157,23 @@ Missing secrets degrade to an unsigned artifact instead of failing the run.
 ## Known gaps
 
 - Mouse *drag* reporting (`?1002` motion events) is not forwarded, only clicks
-- No fling/inertial scrolling yet, and no pinch-to-zoom
-- Copy is text-only: no HTML/OSC 52, and selection is limited to the visible grid
-- Emoji outside the BMP render as `?`
+- `CSI 6n` (device status report) is not answered, so programs that query the
+  cursor position fall back to guessing
+- Copy is text-only: no HTML, no `OSC 52`, and selection is limited to the
+  visible grid
+- Emoji outside the BMP render as `?`, and wide CJK characters take one cell
 - The shell is `/system/bin/sh`, a minimal mksh. A full userland means shipping
   your own binaries and bootstrap, like Termux does
 - IME composing text is reset on every keystroke, so predictive input is basic
+- The Compose gesture loop and the PTY have no automated tests, only the manual
+  checklist in `CONTRIBUTING.md`
+
+The full protocol matrix, including what is intentionally missing, lives in
+[docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Roadmap
 
-1. Fling scrolling and pinch-to-zoom
+1. Answer `CSI 6n` and implement `?6` origin mode
 2. Selection handles plus word/line selection on multi-tap
 3. Forward mouse motion for `?1002`/`?1003`
 4. Font family picker, terminfo for `xterm-256color`, bell sound option

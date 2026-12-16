@@ -13,7 +13,7 @@ jobs:
     name: Signed APK and AAB
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # The commit count is the versionCode, so the full history is required.
           fetch-depth: 0

@@ -1,5 +1,8 @@
 package com.stlyz.jaenal
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -9,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,19 +42,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,10 +75,28 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
+    if (!vm.nativeAvailable) {
+        NativeUnavailableScreen()
+        return
+    }
+
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val prefs = remember { Prefs(context) }
+
     val snapshot by vm.snapshot.collectAsStateWithLifecycle()
     val exited by vm.exited.collectAsStateWithLifecycle()
+    val selection by vm.selection.collectAsStateWithLifecycle()
+    val bell by vm.bell.collectAsStateWithLifecycle()
+
+    var fontSp by remember { mutableFloatStateOf(prefs.fontSp) }
     var ctrl by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(bell) {
+        if (bell > 0) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
 
     fun emit(text: String) {
         if (text.isEmpty()) return
@@ -88,6 +117,17 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
             .imePadding()
             .onPreviewKeyEvent { event -> handleHardwareKey(event) { emit(it) } },
     ) {
+        TopBar(
+            fontSp = fontSp,
+            onFontStep = { delta ->
+                val next = (fontSp + delta).coerceIn(Prefs.MIN_FONT_SP, Prefs.MAX_FONT_SP)
+                fontSp = next
+                prefs.fontSp = next
+            },
+            onPaste = { pasteText(context)?.let { emit(it) } },
+            onSettings = { showSettings = true },
+        )
+
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -95,11 +135,23 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
         ) {
             TerminalScreen(
                 snapshot = snapshot,
+                fontSp = fontSp,
+                selection = selection,
                 modifier = Modifier.fillMaxSize(),
                 onGridSize = vm::onGridSize,
                 onScroll = vm::scroll,
+                onTap = { col, row ->
+                    vm.tap(col, row)
+                    focusRequester.requestFocus()
+                },
+                onLongPress = { col, row ->
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    vm.beginSelection(col, row)
+                },
+                onSelectDrag = vm::extendSelection,
             )
-            val scrolledBack = (snapshot?.scrollOffset ?: 0)
+
+            val scrolledBack = snapshot?.scrollOffset ?: 0
             if (scrolledBack > 0) {
                 Text(
                     text = "\u2191 $scrolledBack baris \u00b7 kembali ke bawah",
@@ -114,9 +166,21 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
+
             if (exited) {
                 ExitedOverlay(onRestart = vm::restart)
             }
+        }
+
+        if (selection != null) {
+            SelectionBar(
+                onCopy = {
+                    copyText(context, vm.selectionText())
+                    vm.clearSelection()
+                },
+                onSelectAll = vm::selectAll,
+                onCancel = vm::clearSelection,
+            )
         }
 
         TerminalKeyBar(
@@ -131,7 +195,84 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
         )
     }
 
+    if (showSettings) {
+        SettingsDialog(
+            fontSp = fontSp,
+            historySize = snapshot?.historySize ?: 0,
+            onFontChange = {
+                fontSp = it
+                prefs.fontSp = it
+            },
+            onClearHistory = vm::clearHistory,
+            onDismiss = { showSettings = false },
+        )
+    }
+
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
+}
+
+@Composable
+private fun TopBar(
+    fontSp: Float,
+    onFontStep: (Float) -> Unit,
+    onPaste: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF16161C))
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "jae-nal",
+            color = Color(0xFF86E8DE),
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+        Spacer(Modifier.weight(1f))
+        BarAction("\u2212") { onFontStep(-1f) }
+        Text(
+            text = fontSp.roundToInt().toString(),
+            color = Color(0xFFC8C8D0),
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+        BarAction("+") { onFontStep(1f) }
+        BarAction("Paste", onPaste)
+        BarAction("\u2699", onSettings)
+    }
+}
+
+@Composable
+private fun BarAction(label: String, onClick: () -> Unit) {
+    Text(
+        text = label,
+        color = Color(0xFFC8C8D0),
+        fontSize = 12.sp,
+        fontFamily = FontFamily.Monospace,
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+    )
+}
+
+@Composable
+private fun SelectionBar(onCopy: () -> Unit, onSelectAll: () -> Unit, onCancel: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF1D2A28))
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = onCopy) { Text("Copy", fontSize = 12.sp) }
+        TextButton(onClick = onSelectAll) { Text("Semua", fontSize = 12.sp) }
+        TextButton(onClick = onCancel) { Text("Batal", fontSize = 12.sp) }
+    }
 }
 
 private fun handleHardwareKey(event: KeyEvent, emit: (String) -> Unit): Boolean {
@@ -171,10 +312,49 @@ private fun ExitedOverlay(onRestart: () -> Unit) {
     }
 }
 
+@Composable
+private fun NativeUnavailableScreen() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF101014))
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = "libjaenal_core.so tidak bisa dimuat",
+            color = Color(0xFFFF6B6B),
+            fontSize = 14.sp,
+        )
+        Text(
+            text = "Build ulang dengan `cd rust && ./build-android.sh`, lalu pastikan ABI " +
+                "perangkat ada di rust/target/jniLibs (arm64-v8a untuk HP modern).",
+            color = Color(0xFFC8C8D0),
+            fontSize = 12.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+}
+
+private fun copyText(context: Context, text: String) {
+    if (text.isEmpty()) return
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    manager.setPrimaryClip(ClipData.newPlainText("jae-nal", text))
+}
+
+private fun pasteText(context: Context): String? {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val clip = manager.primaryClip ?: return null
+    if (clip.itemCount == 0) return null
+    val item = clip.getItemAt(0) ?: return null
+    return item.coerceToText(context)?.toString()?.takeIf { it.isNotEmpty() }
+}
+
 /**
  * Off-screen text field used only to receive soft-keyboard input. The value is
- * always reset to empty so the IME stays in "typing" mode while every
- * character is forwarded straight to the PTY.
+ * always reset to empty so the IME stays in typing mode while every character is
+ * forwarded straight to the PTY.
  */
 @Composable
 private fun HiddenInput(

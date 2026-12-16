@@ -4,11 +4,9 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -18,34 +16,46 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.awaitEachGesture
+import androidx.compose.ui.input.pointer.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val SURFACE = 0xFF101014.toInt()
 private val DEFAULT_FG = 0xFFD4D4D4.toInt()
+private val SELECTION = 0xFF2E7D74.toInt()
 
 /**
- * Draws the character grid with the platform text stack: one `drawText` call
- * per run of identically styled cells.
+ * Draws the character grid with the platform text stack: one `drawText` call per
+ * run of identically styled cells.
+ *
+ * Gestures are resolved by hand instead of stacking `detectTapGestures` and
+ * `detectVerticalDragGestures`, so a long press can start a selection without
+ * swallowing the drag that scrolls the scrollback.
  */
 @Composable
 fun TerminalScreen(
     snapshot: TerminalSnapshot?,
+    fontSp: Float,
+    selection: TerminalSelection?,
     modifier: Modifier = Modifier,
-    onGridSize: (cols: Int, rows: Int) -> Unit,
+    onGridSize: (cols: Int, rows: Int) -> Unit = { _, _ -> },
     onScroll: (Int) -> Unit = {},
+    onTap: (col: Int, row: Int) -> Unit = { _, _ -> },
+    onLongPress: (col: Int, row: Int) -> Unit = { _, _ -> },
+    onSelectDrag: (col: Int, row: Int) -> Unit = { _, _ -> },
 ) {
     val density = LocalDensity.current
-    val textPx = with(density) { FONT_SIZE.sp.toPx() }
+    val textPx = with(density) { fontSp.sp.toPx() }
 
     val paint = remember {
         Paint().apply {
             typeface = Typeface.MONOSPACE
             isAntiAlias = true
-            textSize = textPx
         }
     }
     val cellWidth = remember(textPx) {
@@ -59,10 +69,17 @@ fun TerminalScreen(
     }
 
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
-    var dragAccumulator by remember { mutableFloatStateOf(0f) }
 
     val cols = if (cellWidth > 0f) (viewSize.width / cellWidth).toInt() else 0
     val rows = if (cellHeight > 0f) (viewSize.height / cellHeight).toInt() else 0
+    val selectionActive = selection != null
+
+    fun cellAt(offset: Offset): Pair<Int, Int> {
+        if (cellWidth <= 0f || cellHeight <= 0f) return 0 to 0
+        val col = (offset.x / cellWidth).toInt().coerceIn(0, (cols - 1).coerceAtLeast(0))
+        val row = (offset.y / cellHeight).toInt().coerceIn(0, (rows - 1).coerceAtLeast(0))
+        return col to row
+    }
 
     LaunchedEffect(cols, rows) {
         if (cols > 0 && rows > 0) onGridSize(cols, rows)
@@ -73,14 +90,73 @@ fun TerminalScreen(
             .background(Color(SURFACE))
             .clipToBounds()
             .onSizeChanged { viewSize = it }
-            .pointerInput(cellHeight) {
-                if (cellHeight <= 0f) return@pointerInput
-                detectVerticalDragGestures { _, dragAmount ->
-                    dragAccumulator += dragAmount
-                    val lines = (dragAccumulator / cellHeight).toInt()
-                    if (lines != 0) {
-                        dragAccumulator -= lines * cellHeight
-                        onScroll(lines)
+            .pointerInput(cellWidth, cellHeight, selectionActive) {
+                if (cellWidth <= 0f || cellHeight <= 0f) return@pointerInput
+                val slop = viewConfiguration.touchSlop
+                val longPressMs = viewConfiguration.longPressTimeoutMillis
+
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startCell = cellAt(down.position)
+                    // 0 = undecided, 1 = scrolling, 2 = selecting
+                    var mode = 0
+                    var scrollAccum = 0f
+                    var lastPosition = down.position
+                    var lastCell = startCell
+
+                    while (true) {
+                        val event = if (mode == 0) {
+                            withTimeoutOrNull(longPressMs) { awaitPointerEvent() }
+                        } else {
+                            awaitPointerEvent()
+                        }
+                        if (event == null) {
+                            // Held still past the long-press threshold.
+                            mode = 2
+                            onLongPress(startCell.first, startCell.second)
+                            continue
+                        }
+
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (mode == 0) {
+                                onTap(startCell.first, startCell.second)
+                            }
+                            change.consume()
+                            break
+                        }
+
+                        if (mode == 0) {
+                            val moved = (change.position - down.position).getDistance()
+                            if (moved > slop) {
+                                mode = if (selectionActive) 2 else 1
+                                if (mode == 2) {
+                                    onLongPress(startCell.first, startCell.second)
+                                    lastCell = startCell
+                                }
+                            }
+                        }
+
+                        when (mode) {
+                            1 -> {
+                                scrollAccum += change.position.y - lastPosition.y
+                                val lines = (scrollAccum / cellHeight).toInt()
+                                if (lines != 0) {
+                                    scrollAccum -= lines * cellHeight
+                                    onScroll(lines)
+                                }
+                            }
+                            2 -> {
+                                val cell = cellAt(change.position)
+                                if (cell != lastCell) {
+                                    lastCell = cell
+                                    onSelectDrag(cell.first, cell.second)
+                                }
+                            }
+                        }
+
+                        lastPosition = change.position
+                        change.consume()
                     }
                 }
             },
@@ -98,9 +174,20 @@ fun TerminalScreen(
 
         val chars = CharArray(drawCols)
         for (y in 0 until drawRows) {
+            val highlight = selection?.columnsFor(y, drawCols)
+            if (highlight != null) {
+                drawRect(
+                    color = Color(SELECTION),
+                    topLeft = Offset(highlight.first * cw, y * ch),
+                    size = Size((highlight.last - highlight.first + 1) * cw, ch),
+                    alpha = 0.45f,
+                )
+            }
+
             for (x in 0 until drawCols) {
                 chars[x] = snap.charAt(x, y)
             }
+
             var x = 0
             while (x < drawCols) {
                 val fg = snap.fgAt(x, y)
@@ -152,5 +239,4 @@ fun TerminalScreen(
     }
 }
 
-private const val FONT_SIZE = 13
 private const val LINE_SPACING = 1.12f

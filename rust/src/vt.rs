@@ -15,6 +15,11 @@ pub const ATTR_ITALIC: u8 = 1 << 2;
 pub const ATTR_UNDERLINE: u8 = 1 << 3;
 pub const ATTR_REVERSE: u8 = 1 << 4;
 
+/// Mouse reporting is on (`?1000`, `?1002`, `?1003`).
+pub const MOUSE_ENABLED: u16 = 1 << 0;
+/// SGR extended encoding is on (`?1006`).
+pub const MOUSE_SGR: u16 = 1 << 1;
+
 const MAX_PARAMS: usize = 16;
 const HISTORY_LIMIT: usize = 2000;
 
@@ -83,6 +88,8 @@ pub struct Screen {
     scroll_offset: usize,
     alt_active: bool,
     saved_buffer: Option<SavedBuffer>,
+    bell_count: u64,
+    mouse_flags: u16,
 }
 
 impl Screen {
@@ -115,6 +122,8 @@ impl Screen {
             scroll_offset: 0,
             alt_active: false,
             saved_buffer: None,
+            bell_count: 0,
+            mouse_flags: 0,
         };
         s.hard_reset();
         s
@@ -322,6 +331,7 @@ impl Screen {
                     self.cx = next.min(self.cols - 1);
                     self.wrap_pending = false;
                 }
+                0x07 => self.bell_count = self.bell_count.wrapping_add(1),
                 _ => {}
             },
             State::Escape => self.escape(b),
@@ -497,6 +507,20 @@ impl Screen {
         for i in 0..n {
             match self.params[i] {
                 25 => self.cursor_visible = on,
+                1000 | 1002 | 1003 => {
+                    if on {
+                        self.mouse_flags |= MOUSE_ENABLED;
+                    } else {
+                        self.mouse_flags &= !MOUSE_ENABLED;
+                    }
+                }
+                1006 => {
+                    if on {
+                        self.mouse_flags |= MOUSE_SGR;
+                    } else {
+                        self.mouse_flags &= !MOUSE_SGR;
+                    }
+                }
                 47 | 1047 | 1049 => {
                     if on {
                         self.enter_alt();
@@ -872,6 +896,54 @@ impl Screen {
         }
     }
 
+    pub fn bell_count(&self) -> u64 {
+        self.bell_count
+    }
+
+    pub fn mouse_mode(&self) -> u16 {
+        self.mouse_flags
+    }
+
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+        self.scroll_offset = 0;
+    }
+
+    /// Encodes a pointer event for the application, if it asked for mouse
+    /// reporting. `kind`: 0 press, 1 release, 2 wheel up, 3 wheel down.
+    pub fn encode_mouse(&self, kind: u8, col: usize, row: usize) -> Option<Vec<u8>> {
+        if self.mouse_flags & MOUSE_ENABLED == 0 {
+            return None;
+        }
+        let (button, up) = match kind {
+            0 => (0u16, false),
+            1 => (0u16, true),
+            2 => (64u16, false),
+            3 => (65u16, false),
+            _ => return None,
+        };
+        let x = col.saturating_add(1).min(999) as u16;
+        let y = row.saturating_add(1).min(999) as u16;
+
+        let mut out = Vec::with_capacity(16);
+        if self.mouse_flags & MOUSE_SGR != 0 {
+            let final_char = if up { 'm' } else { 'M' };
+            out.extend_from_slice(format!("\x1b[<{};{};{}{}", button, x, y, final_char).as_bytes());
+        } else {
+            // X10 encoding: a release is button 3, coordinates are byte + 32.
+            let legacy_button = if up { 3u8 } else { button as u8 };
+            out.extend_from_slice(&[
+                0x1b,
+                b'[',
+                b'M',
+                32u8.wrapping_add(legacy_button),
+                32u8.wrapping_add(x as u8),
+                32u8.wrapping_add(y as u8),
+            ]);
+        }
+        Some(out)
+    }
+
     fn hard_reset(&mut self) {
         self.cx = 0;
         self.cy = 0;
@@ -890,6 +962,8 @@ impl Screen {
         self.scroll_offset = 0;
         self.alt_active = false;
         self.saved_buffer = None;
+        self.bell_count = 0;
+        self.mouse_flags = 0;
         for c in self.cells.iter_mut() {
             *c = Cell::blank(DEFAULT_BG);
         }
@@ -1062,6 +1136,50 @@ mod tests {
         s.feed("héllo→".as_bytes());
         let text = row_text(&s, 0);
         assert!(text.starts_with("héllo"));
+    }
+
+    #[test]
+    fn bell_is_counted() {
+        let mut s = Screen::new(10, 2);
+        s.feed(b"\x07\x07");
+        assert_eq!(s.bell_count(), 2);
+    }
+
+    #[test]
+    fn mouse_reporting_is_opt_in() {
+        let s = Screen::new(10, 2);
+        assert!(s.encode_mouse(0, 0, 0).is_none());
+    }
+
+    #[test]
+    fn mouse_sgr_encoding() {
+        let mut s = Screen::new(10, 5);
+        s.feed(b"\x1b[?1000h\x1b[?1006h");
+        assert_ne!(s.mouse_mode() & MOUSE_ENABLED, 0);
+        let press = s.encode_mouse(0, 2, 1).unwrap();
+        assert_eq!(String::from_utf8_lossy(&press), "\x1b[<0;3;2M");
+        let release = s.encode_mouse(1, 2, 1).unwrap();
+        assert_eq!(String::from_utf8_lossy(&release), "\x1b[<0;3;2m");
+        let wheel = s.encode_mouse(2, 0, 0).unwrap();
+        assert_eq!(String::from_utf8_lossy(&wheel), "\x1b[<64;1;1M");
+    }
+
+    #[test]
+    fn mouse_legacy_encoding() {
+        let mut s = Screen::new(10, 5);
+        s.feed(b"\x1b[?1000h");
+        let press = s.encode_mouse(0, 0, 0).unwrap();
+        assert_eq!(press, vec![0x1b, b'[', b'M', 32, 33, 33]);
+    }
+
+    #[test]
+    fn clear_history_drops_scrollback() {
+        let mut s = Screen::new(6, 2);
+        s.feed(b"a\r\nb\r\nc");
+        assert_eq!(s.history_len(), 1);
+        s.clear_history();
+        assert_eq!(s.history_len(), 0);
+        assert_eq!(s.scroll_offset(), 0);
     }
 
     #[test]

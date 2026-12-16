@@ -30,6 +30,29 @@ class TerminalSnapshot private constructor(
 
     fun attrAt(x: Int, y: Int): Int = data[HEADER + index(x, y) + 3]
 
+    /** Text of the inclusive cell range, one string per row, trailing blanks trimmed. */
+    fun textIn(startCol: Int, startRow: Int, endCol: Int, endRow: Int): String {
+        val fromRow = startRow.coerceIn(0, rows - 1)
+        val toRow = endRow.coerceIn(0, rows - 1)
+        if (fromRow > toRow) return ""
+        val out = StringBuilder()
+        for (y in fromRow..toRow) {
+            val from = if (y == fromRow) startCol.coerceIn(0, cols - 1) else 0
+            val to = if (y == toRow) endCol.coerceIn(0, cols - 1) else cols - 1
+            if (from > to) continue
+            val line = StringBuilder()
+            for (x in from..to) line.append(charAt(x, y))
+            if (out.isNotEmpty()) out.append('\n')
+            out.append(line.trimEnd())
+        }
+        return out.toString()
+    }
+
+    fun selectionText(selection: TerminalSelection): String =
+        textIn(selection.startCol, selection.startRow, selection.endCol, selection.endRow)
+
+    fun allText(): String = textIn(0, 0, cols - 1, rows - 1)
+
     private fun index(x: Int, y: Int): Int = (y * cols + x) * 4
 
     companion object {

@@ -127,6 +127,52 @@ pub fn scroll(id: i64, lines: i32) {
     }
 }
 
+/// Forwards a pointer event to the child. Without mouse reporting enabled,
+/// wheel events degrade to arrow keys, which is what terminals usually do.
+pub fn mouse(id: i64, kind: i32, col: i32, row: i32) {
+    let session = match get(id) {
+        Some(session) => session,
+        None => return,
+    };
+    let encoded = {
+        let screen = session.screen.lock().unwrap();
+        screen.encode_mouse(kind as u8, col.max(0) as usize, row.max(0) as usize)
+    };
+    let payload = match encoded {
+        Some(bytes) => bytes,
+        None => match kind {
+            2 => b"\x1b[A".to_vec(),
+            3 => b"\x1b[B".to_vec(),
+            _ => return,
+        },
+    };
+    {
+        let mut pty = session.pty.lock().unwrap();
+        let _ = pty.write_all(&payload);
+    }
+    session.dirty.store(true, Ordering::SeqCst);
+}
+
+pub fn bell_count(id: i64) -> i32 {
+    match get(id) {
+        Some(session) => {
+            let screen = session.screen.lock().unwrap();
+            screen.bell_count() as i32
+        }
+        None => -1,
+    }
+}
+
+pub fn clear_history(id: i64) {
+    if let Some(session) = get(id) {
+        {
+            let mut screen = session.screen.lock().unwrap();
+            screen.clear_history();
+        }
+        session.dirty.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Jumps back to the live screen.
 pub fn scroll_to_bottom(id: i64) {
     if let Some(session) = get(id) {

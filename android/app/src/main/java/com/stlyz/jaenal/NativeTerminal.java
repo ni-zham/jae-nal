@@ -3,13 +3,26 @@ package com.stlyz.jaenal;
 /**
  * JNI bridge to the Rust core (crate `jaenal-core`, library `libjaenal_core.so`).
  *
- * Declared in Java rather than Kotlin so the native methods are guaranteed to
- * be static: the Rust side therefore receives (JNIEnv*, jclass, ...).
+ * Declared in Java rather than Kotlin so the native methods are guaranteed to be
+ * static: the Rust side therefore receives (JNIEnv*, jclass, ...).
+ *
+ * The library load is guarded: a missing or ABI-mismatched .so turns into
+ * {@link #AVAILABLE} == false instead of an ExceptionInInitializerError, and the
+ * UI shows an explanation rather than crashing.
  */
 public final class NativeTerminal {
 
+    public static final boolean AVAILABLE;
+
     static {
-        System.loadLibrary("jaenal_core");
+        boolean loaded;
+        try {
+            System.loadLibrary("jaenal_core");
+            loaded = true;
+        } catch (Throwable error) {
+            loaded = false;
+        }
+        AVAILABLE = loaded;
     }
 
     private NativeTerminal() {
@@ -22,13 +35,25 @@ public final class NativeTerminal {
     public static native void nativeStop(long sessionId);
 
     /**
-     * Writes bytes to the PTY. Every VT/ANSI sequence is produced by the
-     * caller, so this is a raw byte pipe.
+     * Writes bytes to the PTY. Every VT/ANSI sequence is produced by the caller,
+     * so this is a raw byte pipe.
      */
     public static native int nativeWrite(long sessionId, byte[] data);
 
     /** Scrolls the viewport. Positive goes back in history, 0 jumps to live. */
     public static native void nativeScroll(long sessionId, int lines);
+
+    /** Drops the scrollback ring buffer. */
+    public static native void nativeClearHistory(long sessionId);
+
+    /**
+     * Forwards a pointer event. kind: 0 press, 1 release, 2 wheel up, 3 wheel down.
+     * Without mouse reporting enabled, wheel becomes an arrow key and clicks are dropped.
+     */
+    public static native void nativeMouse(long sessionId, int kind, int col, int row);
+
+    /** Monotonic BEL counter, -1 for an unknown session. */
+    public static native int nativeBellCount(long sessionId);
 
     /** Propagates a new grid size to the PTY (SIGWINCH). */
     public static native void nativeResize(long sessionId, int cols, int rows);
@@ -41,7 +66,8 @@ public final class NativeTerminal {
 
     /**
      * Grid snapshot:
-     * [cols, rows, cursorVisible, cursorX, cursorY, (cp, fg, bg, attr) * cols * rows]
+     * [cols, rows, cursorVisible, cursorX, cursorY, scrollOffset, historyLen,
+     *  (cp, fg, bg, attr) * cols * rows]
      * with 0xRRGGBB colours. Returns null for an unknown session.
      */
     public static native int[] nativeSnapshot(long sessionId);

@@ -13,8 +13,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Owns the PTY session lifetime and the polling loop that turns Rust screen
- * snapshots into Compose state.
+ * Owns the PTY session lifetime and turns Rust screen snapshots into Compose
+ * state. Everything that touches the native side is funnelled through a single
+ * dispatcher so keystrokes, resizes and mouse events stay ordered.
  */
 class TerminalViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -24,13 +25,25 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     private val _exited = MutableStateFlow(false)
     val exited: StateFlow<Boolean> = _exited.asStateFlow()
 
+    private val _selection = MutableStateFlow<TerminalSelection?>(null)
+    val selection: StateFlow<TerminalSelection?> = _selection.asStateFlow()
+
+    private val _bell = MutableStateFlow(0)
+    val bell: StateFlow<Int> = _bell.asStateFlow()
+
+    val nativeAvailable: Boolean = NativeTerminal.AVAILABLE
+
     private var sessionId: Long = 0L
     private var pollJob: Job? = null
     private var lastCols = 0
     private var lastRows = 0
+    private var lastBellCount = 0
+    private var selectionAnchor: Pair<Int, Int>? = null
 
-    /** Serialises PTY writes so keystrokes keep their order. */
+    /** Serialises native calls so keystrokes keep their order. */
     private val ptyDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    // ---- session lifecycle ------------------------------------------------
 
     fun onGridSize(cols: Int, rows: Int) {
         if (cols <= 0 || rows <= 0) return
@@ -47,44 +60,22 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun send(text: String) {
-        if (text.isEmpty()) return
-        val id = sessionId
-        if (id == 0L) return
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        viewModelScope.launch(ptyDispatcher) {
-            NativeTerminal.nativeWrite(id, bytes)
-        }
-    }
-
-    /** Positive `delta` scrolls back into history. */
-    fun scroll(delta: Int) {
-        if (delta == 0) return
-        val id = sessionId
-        if (id == 0L) return
-        viewModelScope.launch(ptyDispatcher) {
-            NativeTerminal.nativeScroll(id, delta)
-        }
-    }
-
-    fun scrollToBottom() {
-        val id = sessionId
-        if (id == 0L) return
-        viewModelScope.launch(ptyDispatcher) {
-            NativeTerminal.nativeScroll(id, 0)
-        }
-    }
-
     fun restart() {
         val cols = if (lastCols > 0) lastCols else 80
         val rows = if (lastRows > 0) lastRows else 24
         stopSession()
         _snapshot.value = null
+        _selection.value = null
+        selectionAnchor = null
         _exited.value = false
         start(cols, rows)
     }
 
     private fun start(cols: Int, rows: Int) {
+        if (!nativeAvailable) {
+            _exited.value = true
+            return
+        }
         val home = getApplication<Application>().filesDir.absolutePath
         val id = NativeTerminal.nativeStart(cols, rows, SHELL, home)
         if (id == 0L) {
@@ -111,6 +102,13 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                     }
                     else -> Unit
                 }
+
+                val bells = NativeTerminal.nativeBellCount(current)
+                if (bells > lastBellCount) {
+                    lastBellCount = bells
+                    _bell.value = bells
+                }
+
                 if (!NativeTerminal.nativeIsAlive(current)) {
                     _exited.value = true
                 }
@@ -128,6 +126,90 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             runCatching { NativeTerminal.nativeStop(id) }
         }
     }
+
+    // ---- input ------------------------------------------------------------
+
+    fun send(text: String) {
+        if (text.isEmpty()) return
+        clearSelection()
+        val id = sessionId
+        if (id == 0L) return
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        viewModelScope.launch(ptyDispatcher) {
+            NativeTerminal.nativeWrite(id, bytes)
+        }
+    }
+
+    /** A tap becomes a mouse click for apps that asked for mouse reporting. */
+    fun tap(col: Int, row: Int) {
+        clearSelection()
+        val id = sessionId
+        if (id == 0L) return
+        viewModelScope.launch(ptyDispatcher) {
+            NativeTerminal.nativeMouse(id, 0, col, row)
+            NativeTerminal.nativeMouse(id, 1, col, row)
+        }
+    }
+
+    // ---- scrolling --------------------------------------------------------
+
+    fun scroll(delta: Int) {
+        if (delta == 0) return
+        val id = sessionId
+        if (id == 0L) return
+        viewModelScope.launch(ptyDispatcher) {
+            NativeTerminal.nativeScroll(id, delta)
+        }
+    }
+
+    fun scrollToBottom() {
+        val id = sessionId
+        if (id == 0L) return
+        viewModelScope.launch(ptyDispatcher) {
+            NativeTerminal.nativeScroll(id, 0)
+        }
+    }
+
+    fun clearHistory() {
+        val id = sessionId
+        if (id == 0L) return
+        viewModelScope.launch(ptyDispatcher) {
+            NativeTerminal.nativeClearHistory(id)
+        }
+    }
+
+    // ---- selection --------------------------------------------------------
+
+    fun beginSelection(col: Int, row: Int) {
+        selectionAnchor = col to row
+        _selection.value = TerminalSelection.of(col, row, col, row)
+    }
+
+    fun extendSelection(col: Int, row: Int) {
+        val anchor = selectionAnchor ?: return
+        _selection.value = TerminalSelection.of(anchor.first, anchor.second, col, row)
+    }
+
+    fun selectAll() {
+        val snap = _snapshot.value ?: return
+        if (snap.cols <= 0 || snap.rows <= 0) return
+        selectionAnchor = 0 to 0
+        _selection.value = TerminalSelection(0, 0, snap.cols - 1, snap.rows - 1)
+    }
+
+    fun clearSelection() {
+        if (_selection.value == null && selectionAnchor == null) return
+        selectionAnchor = null
+        _selection.value = null
+    }
+
+    fun selectionText(): String {
+        val snap = _snapshot.value ?: return ""
+        val sel = _selection.value ?: return ""
+        return snap.selectionText(sel)
+    }
+
+    fun screenText(): String = _snapshot.value?.allText() ?: ""
 
     override fun onCleared() {
         stopSession()

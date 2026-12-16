@@ -100,6 +100,36 @@ pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeScroll<'l>(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeMouse<'l>(
+    _env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: jlong,
+    kind: jint,
+    col: jint,
+    row: jint,
+) {
+    session::mouse(id, kind, col, row);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeBellCount<'l>(
+    _env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: jlong,
+) -> jint {
+    session::bell_count(id)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeClearHistory<'l>(
+    _env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: jlong,
+) {
+    session::clear_history(id);
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativePoll<'l>(
     _env: JNIEnv<'l>,
     _class: JClass<'l>,

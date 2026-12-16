@@ -212,7 +212,9 @@ The full protocol matrix, including what is intentionally missing, lives in
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Security notes are in [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Security notes are in [SECURITY.md](SECURITY.md),
+release steps in [docs/RELEASING.md](docs/RELEASING.md), and the privacy policy in
+[docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## License
 

@@ -48,9 +48,9 @@ Two automated layers, both host-only:
 - `rust/src/vt.rs` under `#[cfg(test)]`: the parser, colours, scrollback,
   alternate screen, wide and zero-width cells, mouse encoding, DSR replies,
   origin mode, `OSC 52`, titles and mode flags (31 tests).
-- `android/app/src/test`: the snapshot decoder, text extraction and the selection
-  model, which are pure Kotlin, so `gradle :app:testDebugUnitTest` needs no device
-  or `.so` (15 tests).
+- `android/app/src/test`: the snapshot decoder, text extraction, the selection
+  model and the tab index arithmetic (`TabLayout`), which are pure Kotlin, so
+  `gradle :app:testDebugUnitTest` needs no device or `.so` (22 tests).
 
 Add a test with every escape-sequence or snapshot change. The snapshot header is
 12 ints today; if you add a field, bump `SNAPSHOT_HEADER` in `rust/src/jni_api.rs`,

@@ -111,9 +111,9 @@ lifted, decaying at 0.92 per 16 ms frame until it is below 0.15 px/ms.
   `cargo test` needs no Android anything.
 * `android/app/src/androidTest` holds Compose tests for the tab strip. They need
   a device or an emulator (`connectedDebugAndroidTest`), so CI does not run them.
-* `android/app/src/test` holds 15 JVM tests for the snapshot decoder, the text
-  extraction (including wide cells and astral codepoints) and the selection
-  model, which are pure Kotlin. `gradle :app:testDebugUnitTest` runs them on CI
+* `android/app/src/test` holds 22 JVM tests for the snapshot decoder, the text
+  extraction (including wide cells and astral codepoints), the selection model
+  and the tab index arithmetic, which are pure Kotlin. `gradle :app:testDebugUnitTest` runs them on CI
   without a device.
 * Nothing automated covers the Compose gesture loop or the PTY; those are the
   manual checklist in `CONTRIBUTING.md`.

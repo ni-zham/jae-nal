@@ -43,6 +43,7 @@ Deeper docs: [architecture](docs/ARCHITECTURE.md) and the
 | `android/.../NativeTerminal.java` | `System.loadLibrary` (guarded) and the native declarations |
 | `android/.../TerminalViewModel.kt` | Session lifetime, tab list, 16 ms poll loop for the visible session, ordered native calls, selection state, clipboard hand-off |
 | `android/.../TabStrip.kt` | One chip per session: switch, close, new |
+| `android/.../TabLayout.kt` | Pure tab index and label arithmetic, unit tested on the JVM |
 | `android/.../TerminalScreen.kt` | Canvas renderer, monospace cell metrics, gesture arbitration (tap / scroll / select / pinch / mouse drag) |
 | `android/.../TerminalSnapshot.kt` | Snapshot decoder, codepoint and attribute readers, text extraction |
 | `android/.../TerminalSelection.kt` | Normalized cell range and per-row highlight math |
@@ -122,8 +123,8 @@ screen or 300 lines back.
 **Engineering**
 
 - 31 behavioural tests for the VT parser, runnable on the host (`cargo test`)
-- JVM unit tests for the snapshot decoder and selection model, no device needed
-  (`gradle :app:testDebugUnitTest`)
+- 22 JVM unit tests for the snapshot decoder, text extraction, selection model
+  and tab arithmetic, no device needed (`gradle :app:testDebugUnitTest`)
 - Compose instrumentation tests for the tab strip, run on a device with
   `gradle :app:connectedDebugAndroidTest`
 - CI: `cargo fmt --check`, `clippy -D warnings`, `cargo test`, unit tests,

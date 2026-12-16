@@ -131,11 +131,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        val nextIndex = when {
-            !wasActive && index < _activeTab.value -> _activeTab.value - 1
-            wasActive -> index.coerceAtMost(remaining.lastIndex)
-            else -> _activeTab.value
-        }
+        val nextIndex = TabLayout.activeAfterClose(_activeTab.value, index, remaining.size)
         if (wasActive) {
             activate(remaining[nextIndex].id, nextIndex)
         } else {

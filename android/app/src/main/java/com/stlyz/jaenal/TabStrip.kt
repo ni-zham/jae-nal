@@ -58,7 +58,7 @@ fun TabStrip(
         tabs.forEachIndexed { index, tab ->
             val active = index == activeIndex
             val fallback = stringResource(R.string.tab_default, index + 1)
-            val label = tab.title.ifEmpty { fallback }.take(14)
+            val label = TabLayout.label(tab.title, fallback)
             val closeLabel = stringResource(R.string.tab_close, index + 1)
             Row(
                 modifier = Modifier

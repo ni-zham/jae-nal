@@ -84,7 +84,7 @@ jobs:
           gradle :app:assembleRelease :app:bundleRelease \
             -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME" --stacktrace
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: jae-nal-release
           path: |

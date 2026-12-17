@@ -6,6 +6,7 @@ between them is a single `IntArray`.
 
 ```
 Compose UI  (Kotlin)   MainActivity, TerminalScreen, TabStrip, TerminalKeyBar
+     |                  SessionRegistry, SessionService
      |                  gesture arbitration, drawing, clipboard, IME
      v
 JNI bridge  (Java)     NativeTerminal: 13 static natives, guarded loadLibrary
@@ -49,8 +50,9 @@ That is why tabs are a UI concept only.
 
 | Layer | What a tab means |
 | --- | --- |
-| Compose | `TerminalTab(id, title, exited)` in `TerminalViewModel.tabs`, plus an active index |
+| Compose | `TerminalTab(id, title, exited)` in `SessionRegistry.tabs`, plus an active index |
 | ViewModel | one poll loop at a time, retargeted on switch; hidden sessions are not polled |
+| Service | `SessionService` keeps the process alive and shows the tab count |
 | Rust | one registry entry, one reader thread, one `Screen`, one `Pty` per id |
 
 A hidden tab costs nothing: its reader thread keeps feeding the screen model, so
@@ -61,6 +63,33 @@ for a session nobody has looked at, and the renderer still needs a grid.
 Closing a tab stops its session, drops its selection and moves the active index
 to the neighbour. Closing the last tab opens a fresh one, so the app never sits
 on an empty screen.
+
+## Surviving the background
+
+The tab list lives in `SessionRegistry`, an object with no Activity in it, and
+`TerminalViewModel` only borrows it. That is what makes a detach cheap:
+
+1. Every tab change calls `SessionService.sync(context)`, which starts the
+   foreground service when at least one session exists and stops it when the
+   last one closes.
+2. While the service is up the process is not a cached process any more, so
+   Android does not kill it to reclaim memory.
+3. When the Activity is recreated (rotation, back, return from recents) the
+   ViewModel's `init` finds the registry non-empty, adopts the active session and
+   resumes polling. `needFreshFrame` forces one snapshot, because `nativePoll`
+   may still answer "unchanged" for a session nobody was looking at.
+4. `onCleared` stops the poll loop and deliberately leaves the sessions alone.
+   Typing into a shell that outlived the UI is fine; killing it is not.
+
+`onTaskRemoved` is intentionally empty: swiping the app off the recents list
+keeps the shells, and the notification is the way back. Nothing is serialized,
+so a killed process or a reboot still starts with a single fresh shell, which is
+documented as a gap rather than hidden.
+
+The service declares `foregroundServiceType="specialUse"` with a subtype, because
+Android 14+ refuses an untyped foreground service and a terminal has no better
+fit. Android 13+ also needs `POST_NOTIFICATIONS` to show the ongoing
+notification, so `MainActivity` asks once on first launch.
 
 ## Snapshot contract
 
@@ -80,11 +109,22 @@ on an empty screen.
 | 9 | title version, bumped on every OSC 0/2 change |
 | 10 | mouse flags (`?1000`, `?1002`, `?1003`, `?1006`) |
 | 11 | clipboard version, bumped on every `OSC 52` set |
-| 12+ | 4 ints per cell: codepoint, fg, bg, attr, row major |
+| 12 | format version, `2` today; the decoder refuses anything else |
+| 13 | number of entries in the hyperlink table |
+| 14+ | 5 ints per cell: codepoint, fg, bg, attr, link id, row major |
+| tail | hyperlink table: `linkCount` entries of `(utf16 length, units...)` |
 
 Cells already account for the scroll offset, so the renderer draws whatever it
 receives. `TerminalSnapshot.parse` rejects arrays that are shorter than the
 declared grid, which is what keeps a torn snapshot from crashing the UI.
+
+The link ids are 1-based so that 0 can mean "plain text", and the table is a
+tail rather than a fixed block so a screen with no links costs two ints instead
+of sixty-four strings on every frame. The Rust side interns targets (the same
+URI printed twice reuses one id), caps the table at 64 entries and drops targets
+longer than 512 bytes; past either limit the text still prints, just without a
+link. Kotlin turns the ids back into strings once per parse, then `tap` asks
+`TerminalLinks` whether the scheme may be opened at all.
 
 ## Gesture arbitration
 
@@ -105,15 +145,16 @@ lifted, decaying at 0.92 per 16 ms frame until it is below 0.15 px/ms.
 
 ## Testing
 
-* `rust/src/vt.rs` holds 31 tests: parser, colours, scrollback, alternate
+* `rust/src/vt.rs` holds 38 tests: parser, colours, scrollback, alternate
   screen, wide and zero-width cells, mouse encoding (press, drag, hover, SGR and
-  legacy), DSR replies, origin mode, `OSC 52`, titles and mode flags.
-  `cargo test` needs no Android anything.
-* `android/app/src/androidTest` holds Compose tests for the tab strip. They need
-  a device or an emulator (`connectedDebugAndroidTest`), so CI does not run them.
-* `android/app/src/test` holds 22 JVM tests for the snapshot decoder, the text
-  extraction (including wide cells and astral codepoints), the selection model
-  and the tab index arithmetic, which are pure Kotlin. `gradle :app:testDebugUnitTest` runs them on CI
-  without a device.
-* Nothing automated covers the Compose gesture loop or the PTY; those are the
+  legacy), DSR replies, origin mode, `OSC 8` interning and table export,
+  `OSC 52`, titles and mode flags. `cargo test` needs no Android anything.
+* `android/app/src/androidTest` holds Compose tests for the tab strip and for the
+  gesture loop (tap, drag, pinch, long press). They need a device or an emulator
+  (`connectedDebugAndroidTest`), so CI does not run them.
+* `android/app/src/test` holds 31 JVM tests for the snapshot decoder, hyperlink
+  filtering, the text extraction (including wide cells and astral codepoints),
+  the selection model and the tab index arithmetic, which are pure Kotlin.
+  `gradle :app:testDebugUnitTest` runs them on CI without a device.
+* Nothing automated covers the PTY or the foreground service; those stay on the
   manual checklist in `CONTRIBUTING.md`.

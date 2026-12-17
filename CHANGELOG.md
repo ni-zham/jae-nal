@@ -8,6 +8,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `OSC 8` hyperlinks: linked cells are underlined, and a tap opens them in the
+  browser or mail app. Targets are interned per screen, capped at 64 entries and
+  512 bytes, and filtered through a scheme allowlist (`http`, `https`, `mailto`),
+  so `javascript:`, `file:`, `intent:` and `data:` links stay plain text.
+- Detach: a foreground service keeps the process (and every shell) alive while
+  the app is in the background, with an ongoing notification showing the tab
+  count, opening the app on tap and a `Close all` action. Sessions still do not
+  survive process death or a reboot.
+- Font family picker: installed families are probed with the platform text stack
+  and only the ones that measure as monospace are offered, so a proportional
+  family can never break the cell grid.
+- Optional audible bell, off by default, using the platform tone generator.
+- Launcher and notification icon.
+- Instrumented tests for the gesture loop: tap, vertical drag, pinch and long
+  press, plus a first-run notification permission request.
+- Play listing text under `fastlane/metadata/android/en-US`.
+- The snapshot gained a format version and a hyperlink table, so a decoder and a
+  `.so` from different commits fail loudly instead of rendering garbage.
 - Multiple sessions: a tab strip above the terminal, one PTY per tab, `+` for a
   new shell and `×` to close one. Each tab keeps its own scrollback, cursor
   position, title and selection, and a hidden tab keeps running because the core

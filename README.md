@@ -6,21 +6,23 @@ A terminal emulator for Android with a **Rust core** (PTY + VT screen model) and
 [![CI](https://github.com/ni-zham/jae-nal/actions/workflows/ci.yml/badge.svg)](https://github.com/ni-zham/jae-nal/actions/workflows/ci.yml)
 
 ```
-┌─────────────────────────────── Android app process ───────────────────────────────┐
-│                                                                                   │
-│   Compose UI (Kotlin)                      jaenal-core (Rust, libjaenal_core.so)  │
-│   ┌────────────────────────┐               ┌────────────────────────────────────┐ │
-│   │ Canvas renderer        │  JNI          │ vt::Screen grid, SGR, wide, zero   │ │
-│   │ drag = scrollback      │◄──snapshot─── │            scrollback, alt screen, │ │
-│   │ long-press = select    │◄──poll─────── │            mouse modes, OSC 52,    │ │
-│   │ pinch = font size      │──mouse──────► │            bell counter            │ │
-│   │ TopBar / KeyBar        │◄─scroll(dy)── │ session    registry, reader thread │ │
-│   │ HiddenInput (IME)      │──write──────► │ pty        openpty + fork + exec   │ │
-│   └────────────────────────┘               └──────────────────┬─────────────────┘ │
-│                                                               │ master fd         │
-└───────────────────────────────────────────────────────────────┼───────────────────┘
-                                                                ▼                    
-                                                /system/bin/sh (child)               
++------------------------------------------------------------------+
+| Android app process                                              |
+|                                                                  |
+|  Compose UI (Kotlin)                                             |
+|    Canvas renderer, gestures, tab strip, links                   |
+|        |  JNI: poll / snapshot / write / mouse                   |
+|        v                                                         |
+|  jaenal-core (Rust, libjaenal_core.so)                           |
+|    vt::Screen, session registry, reader threads                  |
+|        |  master fd                                              |
++--------+---------------------------------------------------------+
+         v
+       /system/bin/sh (child)
+
+SessionService: foreground, keeps this process alive while
+the user is away. Its notification shows the tab count and
+has a Close all action.
 ```
 
 The UI never parses escape sequences and never touches shell bytes: it asks the
@@ -36,34 +38,44 @@ Deeper docs: [architecture](docs/ARCHITECTURE.md) and the
 
 | Path | What it is |
 | --- | --- |
-| `rust/src/vt.rs` | Screen model: cell grid, cursor, scroll region, scrollback ring buffer, alternate screen, origin mode, mouse modes, bell counter, OSC title, OSC 52 clipboard, UTF-8 decoding, wide/zero-width cells, SGR (basic + 256 + truecolor), CSI movement/erase/insert/delete, DSR replies |
+| `rust/src/vt.rs` | Screen model: cell grid, cursor, scroll region, scrollback ring buffer, alternate screen, origin mode, mouse modes, bell counter, OSC title, OSC 52 clipboard, OSC 8 hyperlinks, UTF-8 decoding, wide/zero-width cells, SGR (basic + 256 + truecolor), CSI movement/erase/insert/delete, DSR replies |
 | `rust/src/pty.rs` | `openpty` + `fork` + `execve`, window size (`TIOCSWINSZ`), hang-up on drop |
 | `rust/src/session.rs` | Session registry, background reader thread feeding the screen model, draining pending replies back to the PTY, dirty flag, ordered writes |
 | `rust/src/jni_api.rs` | JNI exports mirroring `NativeTerminal.java` |
 | `android/.../NativeTerminal.java` | `System.loadLibrary` (guarded) and the native declarations |
-| `android/.../TerminalViewModel.kt` | Session lifetime, tab list, 16 ms poll loop for the visible session, ordered native calls, selection state, clipboard hand-off |
+| `android/.../SessionRegistry.kt` | Process-wide tab and session list, so a shell outlives the Activity |
+| `android/.../SessionService.kt` | Foreground service that raises the process priority and shows the notification |
+| `android/.../TerminalViewModel.kt` | 16 ms poll loop for the visible session, ordered native calls, selection state, clipboard hand-off |
 | `android/.../TabStrip.kt` | One chip per session: switch, close, new |
 | `android/.../TabLayout.kt` | Pure tab index and label arithmetic, unit tested on the JVM |
-| `android/.../TerminalScreen.kt` | Canvas renderer, monospace cell metrics, gesture arbitration (tap / scroll / select / pinch / mouse drag) |
-| `android/.../TerminalSnapshot.kt` | Snapshot decoder, codepoint and attribute readers, text extraction |
+| `android/.../TerminalScreen.kt` | Canvas renderer, monospace cell metrics, hyperlink underlines, gesture arbitration (tap / scroll / select / pinch / mouse drag) |
+| `android/.../TerminalSnapshot.kt` | Snapshot decoder, codepoint and attribute readers, hyperlink table, text extraction |
+| `android/.../TerminalLinks.kt` | Scheme allowlist for `OSC 8` targets |
+| `android/.../TerminalFonts.kt` | Monospace family probing and fallback |
+| `android/.../BellSound.kt` | Audible bell on the platform tone generator |
 | `android/.../TerminalSelection.kt` | Normalized cell range and per-row highlight math |
-| `android/.../MainActivity.kt` | Top bar, settings wiring, clipboard, haptics, multi-tap, hardware keys |
+| `android/.../MainActivity.kt` | Top bar, settings wiring, clipboard, haptics, multi-tap, links, hardware keys |
 | `android/.../TerminalKeyBar.kt` | Esc / Tab / Ctrl / arrows / symbols the soft keyboard cannot send |
-| `android/.../Prefs.kt` | Font size persistence |
+| `android/.../Prefs.kt` | Font size, font family and bell persistence |
 
-Snapshot format (`int[]`, 4 ints per cell after a 12 int header):
+Snapshot format (`int[]`, format version 2: 14 header ints, 5 ints per cell, then
+a hyperlink table):
 
 ```
 [cols, rows, cursorVisible, cursorX, cursorY, scrollOffset, historyLen,
  appCursor, bracketedPaste, titleVersion, mouseFlags, clipboardVersion,
- (codepoint, fg, bg, attr) * cols * rows]
+ formatVersion, linkCount,
+ (codepoint, fg, bg, attr, linkId) * cols * rows,
+ (utf16Len, units...) * linkCount]
 ```
 
 Version counters (`titleVersion`, `clipboardVersion`) only change when the child
 sets a new title or copies with `OSC 52`, so the UI pulls the string once per
 event instead of every frame. The grid in a snapshot is already blended with
 scrollback, so the renderer never knows whether you are looking at the live
-screen or 300 lines back.
+screen or 300 lines back. `linkId` is 0 for plain text and 1-based otherwise;
+`formatVersion` is checked on the Kotlin side, so a stale `.so` fails at `parse`
+instead of painting garbage.
 
 ## Features
 
@@ -92,16 +104,29 @@ screen or 300 lines back.
 - Window title from `OSC 0` / `OSC 2`, shown in the top bar
 - `OSC 52` clipboard: a program can place text on the system clipboard; read
   requests are ignored on purpose
+- `OSC 8` hyperlinks: linked cells are underlined and a tap opens them in the
+  browser or mail app, through a scheme allowlist (`http`, `https`, `mailto`) so
+  a `javascript:` or `file:` target is printed as plain text and never opened
 - Multiple sessions in a tab strip: each tab is its own PTY with its own
   scrollback, title and selection, and a hidden tab keeps running because the
   core keeps parsing whether or not the UI is looking
-- `BEL` becomes a haptic tick
+- `BEL` becomes a haptic tick, plus an optional audible bell
+
+**While the app is away**
+
+- A foreground service holds the process, so tabs, running commands and
+  scrollback are still there when you come back, including after swiping the app
+  off the recents list
+- The notification shows how many shells are running, opens the app on tap and
+  has a `Close all` action that hangs up every session
+- Nothing is written to disk: this is a detach, not a session restore, so a
+  reboot or a killed process still starts fresh
 
 **Interaction**
 
 | Gesture | Action |
 | --- | --- |
-| Tap | Focus the keyboard, and click for mouse-aware apps |
+| Tap | Open the hyperlink under the finger, or focus the keyboard and click for mouse-aware apps |
 | Double tap | Select the word under the finger |
 | Triple tap | Select the whole line |
 | Long press | Start a selection; drag to extend |
@@ -110,23 +135,25 @@ screen or 300 lines back.
 | Top bar `Paste` | Send the clipboard to the shell |
 | Selection bar `Copy` | Copy the selected cells |
 | Top bar `−` / `+` | Change font size (8-22 sp, persisted) |
-| Top bar `⚙` | Settings: font size, clear scrollback |
+| Top bar `⚙` | Settings: font size, font family, bell, clear scrollback |
 | Tab chip | Switch session, `×` closes it, `+` opens a new shell |
 
 **Accessibility and language**
 
 - The grid exposes a TalkBack description with the live column and row count
-- The symbol-only bar buttons carry content descriptions
+- The symbol-only bar buttons and the tab strip carry content descriptions
 - Every user-facing string lives in `res/values/strings.xml`, with an Indonesian
   translation in `res/values-in/strings.xml`
 
 **Engineering**
 
-- 31 behavioural tests for the VT parser, runnable on the host (`cargo test`)
-- 22 JVM unit tests for the snapshot decoder, text extraction, selection model
-  and tab arithmetic, no device needed (`gradle :app:testDebugUnitTest`)
-- Compose instrumentation tests for the tab strip, run on a device with
-  `gradle :app:connectedDebugAndroidTest`
+- 38 behavioural tests for the VT parser, runnable on the host (`cargo test`)
+- 31 JVM unit tests for the snapshot decoder, hyperlink filtering, text
+  extraction, selection model and tab arithmetic, no device needed
+  (`gradle :app:testDebugUnitTest`)
+- Compose instrumentation tests for the tab strip and the gesture loop, run on a
+  device with `gradle :app:connectedDebugAndroidTest`; the long-press case has to
+  wait on the wall clock, so it is marked in the test source
 - CI: `cargo fmt --check`, `clippy -D warnings`, `cargo test`, unit tests,
   cross-compile, and a debug APK artifact
 - Releases stamp `versionCode` from the commit count and `versionName` from the
@@ -134,7 +161,8 @@ screen or 300 lines back.
 - Release builds run R8 with a keep rule for JNI entry points
 - Guarded native load: a missing or ABI-mismatched `.so` shows an explanation
   instead of crashing
-- No permissions requested at all (no `INTERNET`)
+- No `INTERNET` permission. The only permissions are a foreground service, its
+  `specialUse` subtype and the notification that goes with it
 
 ## Build
 
@@ -194,31 +222,37 @@ tag runs `.github/workflows/release.yml`, which takes the keystore from the
 `assembleRelease` and `bundleRelease`, and attaches both to the GitHub release.
 Missing secrets degrade to an unsigned artifact instead of failing the run.
 
+Play listing text lives in `fastlane/metadata/android/en-US` and can be uploaded
+with `fastlane supply` or pasted by hand.
+
 ## Known gaps
 
 - The shell is `/system/bin/sh`, a minimal mksh. A full userland means shipping
   your own binaries and bootstrap, like Termux does
 - Only the visible tab is polled, so a bell or title change in a background tab
   shows up when you switch to it, not the instant it happens
-- Sessions do not survive the process: closing the app kills every shell, there
-  is no detach and no split view
+- Sessions survive leaving the app, not the process: there is no detach that
+  reattaches after a kill, no split view, and nothing is persisted
 - IME composing text is reset on every keystroke, so predictive input is basic;
   autocorrect is deliberately left alone rather than silently rewriting input
 - Selection stays inside the visible grid; scrolling with a selection active
   moves the highlight with the text instead of extending it into scrollback
-- `OSC 8` hyperlinks are printed as plain text, not clickable
-- No screenshot tests and no test for the gesture loop, so touch handling is
-  still covered by the manual checklist in `CONTRIBUTING.md`
+- A hyperlink is per cell, so a link that wraps to the next row is two runs with
+  two underlines instead of one continuous line
+- No screenshot tests. The gesture loop has instrumented coverage, but anything
+  visual is still checked by eye against `CONTRIBUTING.md`
+- `TERM` is `xterm-256color` but no terminfo database ships with the app, so a
+  full-screen program that reads terminfo relies on what the device has
 
 The full protocol matrix, including what is intentionally missing, lives in
 [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Roadmap
 
-1. `OSC 8` hyperlinks and tap-to-open
-2. Detach and restore sessions, so a tab survives leaving the app
-3. Compose UI tests for gestures and the selection bar, plus screenshot tests
-4. Font family picker, shipped `xterm-256color` terminfo, bell sound option
+1. Session restore after a process kill: a serialized screen plus a fresh shell
+2. Screenshot tests for the renderer, and a test for the selection bar
+3. Bundled `xterm-256color` terminfo compiled at build time
+4. Split view, two sessions side by side in landscape
 5. Optional: bundle a small userland so `ls`, `grep`, `git` exist
 
 ## Contributing

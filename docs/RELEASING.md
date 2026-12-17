@@ -74,7 +74,7 @@ $ANDROID_SDK_ROOT/build-tools/*/aapt2 dump badging \
 | Manual device pass from `CONTRIBUTING.md` | gestures, IME and PTY have no automated coverage |
 | Install over the previous build | catches a signing key mismatch before Play does |
 | `versionCode` higher than the live build | Play rejects equal or lower codes |
-| Privacy policy still accurate (`docs/PRIVACY.md`) | required by Play, and the app requests no permissions |
+| Privacy policy still accurate (`docs/PRIVACY.md`) | required by Play; it now lists the foreground service and notification permissions |
 
 ## Rollback
 

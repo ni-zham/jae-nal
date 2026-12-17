@@ -9,24 +9,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * One PTY session: the native id plus the little the tab strip needs to draw it.
+ * Turns Rust screen snapshots into Compose state.
  *
- * Sessions live in the Rust core, not here, so a background tab keeps parsing
- * output and keeps its scrollback while the UI only polls the visible one.
- */
-data class TerminalTab(
-    val id: Long,
-    val title: String = "",
-    val exited: Boolean = false,
-)
-
-/**
- * Owns the PTY sessions and turns Rust screen snapshots into Compose state.
+ * The sessions themselves live in [SessionRegistry], not here, so they outlive
+ * this ViewModel: rotating the device, or leaving the app while [SessionService]
+ * holds the process up, keeps every shell and its scrollback.
  *
  * Only the visible session is polled: a hidden tab costs no frames, and because
  * the reader thread in the core feeds the screen model whether or not anybody
@@ -54,11 +45,8 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     private val _clipboard = MutableStateFlow("")
     val clipboard: StateFlow<String> = _clipboard.asStateFlow()
 
-    private val _tabs = MutableStateFlow<List<TerminalTab>>(emptyList())
-    val tabs: StateFlow<List<TerminalTab>> = _tabs.asStateFlow()
-
-    private val _activeTab = MutableStateFlow(0)
-    val activeTab: StateFlow<Int> = _activeTab.asStateFlow()
+    val tabs: StateFlow<List<TerminalTab>> = SessionRegistry.tabs
+    val activeTab: StateFlow<Int> = SessionRegistry.active
 
     val nativeAvailable: Boolean = NativeTerminal.AVAILABLE
 
@@ -78,11 +66,21 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     /** Serialises native calls so keystrokes keep their order. */
     private val ptyDispatcher = Dispatchers.IO.limitedParallelism(1)
 
+    init {
+        // Coming back to a process the service kept alive: adopt whatever is
+        // already running instead of opening a second shell on top of it.
+        val existing = SessionRegistry.tabs.value
+        if (existing.isNotEmpty() && nativeAvailable) {
+            val index = SessionRegistry.active.value.coerceIn(0, existing.lastIndex)
+            activate(existing[index].id, index)
+        }
+    }
+
     // ---- tabs and session lifecycle ---------------------------------------
 
     fun onGridSize(cols: Int, rows: Int) {
         if (cols <= 0 || rows <= 0) return
-        if (_tabs.value.isEmpty()) {
+        if (SessionRegistry.count == 0) {
             openTab(cols, rows)
             return
         }
@@ -91,32 +89,31 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         lastRows = rows
         // Every tab follows the grid, including the hidden ones, so a session
         // that comes back later is already the right size.
-        val ids = _tabs.value.map { it.id }
         viewModelScope.launch(ptyDispatcher) {
-            ids.forEach { NativeTerminal.nativeResize(it, cols, rows) }
+            SessionRegistry.resizeAll(cols, rows)
         }
     }
 
     /** Opens a new session in a new tab and switches to it. */
     fun newTab() {
-        val cols = if (lastCols > 0) lastCols else DEFAULT_COLS
-        val rows = if (lastRows > 0) lastRows else DEFAULT_ROWS
-        openTab(cols, rows)
+        openTab(if (lastCols > 0) lastCols else DEFAULT_COLS, if (lastRows > 0) lastRows else DEFAULT_ROWS)
     }
 
     fun selectTab(index: Int) {
-        val tab = _tabs.value.getOrNull(index) ?: return
-        if (index == _activeTab.value) return
+        val tab = SessionRegistry.tabs.value.getOrNull(index) ?: return
+        if (index == SessionRegistry.active.value) return
         activate(tab.id, index)
     }
 
     fun closeTab(index: Int) {
-        val tab = _tabs.value.getOrNull(index) ?: return
-        val wasActive = index == _activeTab.value
+        if (SessionRegistry.tabs.value.getOrNull(index) == null) return
+        // Captured before the close: the registry clamps its own active index,
+        // so reading it afterwards would lose the pre-close value.
+        val activeBefore = SessionRegistry.active.value
+        val wasActive = index == activeBefore
         if (wasActive) stopPolling()
-        runCatching { NativeTerminal.nativeStop(tab.id) }
-        val remaining = _tabs.value.filterIndexed { i, _ -> i != index }
-        _tabs.value = remaining
+        val remaining = SessionRegistry.close(index)
+        syncService()
 
         if (remaining.isEmpty()) {
             // Never leave the app without a shell: closing the last tab opens a
@@ -131,36 +128,33 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        val nextIndex = TabLayout.activeAfterClose(_activeTab.value, index, remaining.size)
+        val nextIndex = TabLayout.activeAfterClose(activeBefore, index, remaining.size)
         if (wasActive) {
             activate(remaining[nextIndex].id, nextIndex)
         } else {
-            _activeTab.value = nextIndex
+            SessionRegistry.setActive(nextIndex)
         }
     }
 
     /** Replaces the shell of the active tab, keeping its tab and size. */
     fun restart() {
-        val index = _activeTab.value
-        val tab = _tabs.value.getOrNull(index) ?: return
+        val index = SessionRegistry.active.value
+        if (SessionRegistry.tabs.value.getOrNull(index) == null) return
         val cols = if (lastCols > 0) lastCols else DEFAULT_COLS
         val rows = if (lastRows > 0) lastRows else DEFAULT_ROWS
         stopPolling()
         sessionId = 0L
-        runCatching { NativeTerminal.nativeStop(tab.id) }
         if (!nativeAvailable) {
             _exited.value = true
             return
         }
-        val id = NativeTerminal.nativeStart(cols, rows, SHELL, homeDir())
-        if (id == 0L) {
+        val tab = SessionRegistry.restart(index, cols, rows, SHELL, homeDir())
+        if (tab == null) {
             _exited.value = true
             return
         }
-        _tabs.value = _tabs.value.mapIndexed { i, item ->
-            if (i == index) item.copy(id = id, exited = false, title = "") else item
-        }
-        activate(id, index)
+        syncService()
+        activate(tab.id, index)
     }
 
     private fun openTab(cols: Int, rows: Int) {
@@ -168,22 +162,21 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             _exited.value = true
             return
         }
-        val id = NativeTerminal.nativeStart(cols, rows, SHELL, homeDir())
-        if (id == 0L) {
+        val tab = SessionRegistry.open(cols, rows, SHELL, homeDir())
+        if (tab == null) {
             _exited.value = true
             return
         }
         lastCols = cols
         lastRows = rows
-        val list = _tabs.value + TerminalTab(id)
-        _tabs.value = list
-        activate(id, list.lastIndex)
+        syncService()
+        activate(tab.id, SessionRegistry.tabs.value.lastIndex)
     }
 
     private fun activate(id: Long, index: Int) {
         stopPolling()
         sessionId = id
-        _activeTab.value = index
+        SessionRegistry.setActive(index)
         _selection.value = null
         selectionAnchor = null
         _bell.value = 0
@@ -196,7 +189,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         // time this session was visible, and nativePoll would answer 0.
         needFreshFrame = true
         _snapshot.value = null
-        _exited.value = _tabs.value.getOrNull(index)?.exited ?: false
+        _exited.value = SessionRegistry.tabs.value.getOrNull(index)?.exited ?: false
         if (lastCols > 0 && lastRows > 0) {
             viewModelScope.launch(ptyDispatcher) {
                 NativeTerminal.nativeResize(id, lastCols, lastRows)
@@ -225,7 +218,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                             lastTitleVersion = parsed.titleVersion
                             val title = NativeTerminal.nativeTitle(current) ?: ""
                             _title.value = title
-                            updateTab(current) { it.copy(title = title) }
+                            SessionRegistry.setTitle(current, title)
                         }
                         if (parsed.clipboardVersion != lastClipboardVersion) {
                             lastClipboardVersion = parsed.clipboardVersion
@@ -242,7 +235,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
                 if (!NativeTerminal.nativeIsAlive(current)) {
                     _exited.value = true
-                    updateTab(current) { it.copy(exited = true) }
+                    SessionRegistry.setExited(current, true)
                     break
                 }
                 delay(FRAME_MS)
@@ -255,8 +248,8 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         pollJob = null
     }
 
-    private fun updateTab(id: Long, block: (TerminalTab) -> TerminalTab) {
-        _tabs.update { list -> list.map { if (it.id == id) block(it) else it } }
+    private fun syncService() {
+        runCatching { SessionService.sync(getApplication()) }
     }
 
     private fun homeDir(): String = getApplication<Application>().filesDir.absolutePath
@@ -377,11 +370,18 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     fun screenText(): String = _snapshot.value?.allText() ?: ""
 
+    /** Link under a cell, already filtered by [TerminalLinks]. */
+    fun linkAt(col: Int, row: Int): String? {
+        val snap = _snapshot.value ?: return null
+        val raw = snap.linkUriAt(col, row) ?: return null
+        return TerminalLinks.sanitize(raw)
+    }
+
     override fun onCleared() {
+        // Deliberately not stopping the sessions: the service is holding the
+        // process, and the user may be coming right back.
         stopPolling()
         sessionId = 0L
-        _tabs.value.forEach { tab -> runCatching { NativeTerminal.nativeStop(tab.id) } }
-        _tabs.value = emptyList()
         super.onCleared()
     }
 

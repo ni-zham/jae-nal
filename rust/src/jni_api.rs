@@ -5,8 +5,7 @@ use jni::sys::{jboolean, jint, jintArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 use crate::session;
-
-const SNAPSHOT_HEADER: usize = 12;
+use crate::vt::{SNAPSHOT_CELL, SNAPSHOT_HEADER};
 
 fn read_string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> String {
     env.get_string(value)
@@ -191,7 +190,8 @@ pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeSnapshot<'l>(
     let mut out: Vec<jint> = Vec::new();
     {
         let screen = session.screen.lock().unwrap();
-        let capacity = SNAPSHOT_HEADER + screen.cols * screen.rows * 4;
+        // Header, one word per cell slot, plus room for the link table.
+        let capacity = SNAPSHOT_HEADER + screen.cols * screen.rows * SNAPSHOT_CELL + 256;
         out.reserve(capacity);
         screen.export(&mut out);
     }

@@ -16,6 +16,8 @@
     <string name="settings_font">Font size: %1$d sp</string>
     <string name="settings_scrollback">Scrollback: %1$d lines</string>
     <string name="settings_clear_scrollback">Clear scrollback</string>
+    <string name="settings_font_family">Font family</string>
+    <string name="settings_bell">Bell sound</string>
 
     <string name="shell_exited">Shell exited</string>
     <string name="scroll_back_chip">%1$d lines up, back to bottom</string>
@@ -29,4 +31,11 @@
     <string name="native_missing_body">Rebuild with `cd rust &amp;&amp; ./build-android.sh`, then check that the device ABI exists in rust/target/jniLibs (arm64-v8a on modern phones).</string>
 
     <string name="a11y_terminal">Terminal screen, %1$d columns by %2$d rows</string>
+
+    <!-- Foreground service that keeps shells alive while the app is away. -->
+    <string name="service_channel">Sessions</string>
+    <string name="service_channel_description">Keeps running shells alive while jae-nal is in the background.</string>
+    <string name="service_title">jae-nal</string>
+    <string name="service_running">%1$d shell running</string>
+    <string name="service_close_all">Close all</string>
 </resources>

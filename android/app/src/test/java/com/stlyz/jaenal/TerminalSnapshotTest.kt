@@ -69,7 +69,14 @@ class TerminalSnapshotTest {
     }
 
     /** Grid with one hyperlink id 1 on cell (x, y) and one table entry. */
-    private fun linkedGrid(cols: Int, rows: Int, text: String, uri: String, x: Int = 0, y: Int = 0): IntArray {
+    private fun linkedGrid(
+        cols: Int,
+        rows: Int,
+        text: String,
+        uri: String,
+        x: Int = 0,
+        y: Int = 0,
+    ): IntArray {
         val data = grid(cols, rows, text = text)
         data[header + (y * cols + x) * cell + 4] = 1
         data[13] = 1

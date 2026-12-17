@@ -11,7 +11,9 @@ class Prefs(context: Context) {
 
     var fontSp: Float
         get() = prefs.getFloat(KEY_FONT_SP, DEFAULT_FONT_SP).coerceIn(MIN_FONT_SP, MAX_FONT_SP)
-        set(value) = prefs.edit().putFloat(KEY_FONT_SP, value.coerceIn(MIN_FONT_SP, MAX_FONT_SP)).apply()
+        set(value) = prefs.edit()
+            .putFloat(KEY_FONT_SP, value.coerceIn(MIN_FONT_SP, MAX_FONT_SP))
+            .apply()
 
     /** Monospace family name; validated against the device before it is used. */
     var fontFamily: String

@@ -14,7 +14,9 @@ All notable changes to this project are documented here. The format follows
   so `javascript:`, `file:`, `intent:` and `data:` links stay plain text.
 - Detach: a foreground service keeps the process (and every shell) alive while
   the app is in the background, with an ongoing notification showing the tab
-  count, opening the app on tap and a `Close all` action. Sessions still do not
+  count, opening the app on tap and a `Close all` action. The service starts on
+  `ON_STOP` and stops on `ON_START`, so the notification is absent while the
+  terminal is on screen. Sessions still do not
   survive process death or a reboot.
 - Font family picker: installed families are probed with the platform text stack
   and only the ones that measure as monospace are offered, so a proportional

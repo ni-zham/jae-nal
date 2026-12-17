@@ -45,7 +45,9 @@ object SessionRegistry {
 
     /** Starts a shell and makes it the active tab. Null when the PTY failed. */
     fun open(cols: Int, rows: Int, shell: String, home: String): TerminalTab? {
-        val id = runCatching { NativeTerminal.nativeStart(cols, rows, shell, home) }.getOrDefault(0L)
+        val id = runCatching {
+            NativeTerminal.nativeStart(cols, rows, shell, home)
+        }.getOrDefault(0L)
         if (id == 0L) return null
         val tab = TerminalTab(id)
         synchronized(lock) {
@@ -72,7 +74,9 @@ object SessionRegistry {
     fun restart(index: Int, cols: Int, rows: Int, shell: String, home: String): TerminalTab? {
         val old = _tabs.value.getOrNull(index) ?: return null
         runCatching { NativeTerminal.nativeStop(old.id) }
-        val id = runCatching { NativeTerminal.nativeStart(cols, rows, shell, home) }.getOrDefault(0L)
+        val id = runCatching {
+            NativeTerminal.nativeStart(cols, rows, shell, home)
+        }.getOrDefault(0L)
         if (id == 0L) {
             setExited(old.id, true)
             return null

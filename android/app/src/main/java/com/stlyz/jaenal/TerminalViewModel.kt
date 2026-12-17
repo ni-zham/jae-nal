@@ -96,7 +96,10 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     /** Opens a new session in a new tab and switches to it. */
     fun newTab() {
-        openTab(if (lastCols > 0) lastCols else DEFAULT_COLS, if (lastRows > 0) lastRows else DEFAULT_ROWS)
+        openTab(
+            if (lastCols > 0) lastCols else DEFAULT_COLS,
+            if (lastRows > 0) lastRows else DEFAULT_ROWS,
+        )
     }
 
     fun selectTab(index: Int) {
@@ -124,7 +127,10 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             selectionAnchor = null
             _title.value = ""
             _exited.value = false
-            openTab(if (lastCols > 0) lastCols else DEFAULT_COLS, if (lastRows > 0) lastRows else DEFAULT_ROWS)
+            openTab(
+            if (lastCols > 0) lastCols else DEFAULT_COLS,
+            if (lastRows > 0) lastRows else DEFAULT_ROWS,
+        )
             return
         }
 

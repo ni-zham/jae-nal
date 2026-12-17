@@ -71,6 +71,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlin.math.roundToInt
@@ -369,6 +372,21 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
         )
     }
 
+    // The notification exists for the time the app is away, not while the user
+    // is typing, so it is started on ON_STOP and dropped on ON_START.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> SessionService.start(context)
+                Lifecycle.Event.ON_START -> SessionService.hide(context)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 }
 
@@ -535,7 +553,8 @@ private fun copyText(context: Context, text: String) {
 }
 
 private fun pasteText(context: Context): String? {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val manager =
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
     val clip = manager.primaryClip ?: return null
     if (clip.itemCount == 0) return null
     val item = clip.getItemAt(0) ?: return null
@@ -561,7 +580,8 @@ private fun HiddenInput(
         onValueChange = { updated ->
             when {
                 updated.length > value.length -> onText(updated.substring(value.length))
-                updated.length < value.length -> repeat(value.length - updated.length) { onBackspace() }
+                updated.length < value.length ->
+                    repeat(value.length - updated.length) { onBackspace() }
             }
             value = ""
         },

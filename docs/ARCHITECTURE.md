@@ -69,9 +69,10 @@ on an empty screen.
 The tab list lives in `SessionRegistry`, an object with no Activity in it, and
 `TerminalViewModel` only borrows it. That is what makes a detach cheap:
 
-1. Every tab change calls `SessionService.sync(context)`, which starts the
-   foreground service when at least one session exists and stops it when the
-   last one closes.
+1. `MainActivity` starts the foreground service on `ON_STOP` and drops it on
+   `ON_START`, so the notification only exists while the app is away. Tab
+   changes call `SessionService.sync(context)`, which refreshes the count when
+   the service is running and stops it when the last session closes.
 2. While the service is up the process is not a cached process any more, so
    Android does not kill it to reclaim memory.
 3. When the Activity is recreated (rotation, back, return from recents) the

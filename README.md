@@ -117,6 +117,8 @@ instead of painting garbage.
 - A foreground service holds the process, so tabs, running commands and
   scrollback are still there when you come back, including after swiping the app
   off the recents list
+- The service starts when the screen leaves the app and stops when it comes
+  back, so there is no ongoing notification in your way while you type
 - The notification shows how many shells are running, opens the app on tap and
   has a `Close all` action that hangs up every session
 - Nothing is written to disk: this is a detach, not a session restore, so a

@@ -13,8 +13,9 @@ import android.media.ToneGenerator
  */
 class BellSound {
 
+    // STREAM_NOTIFICATION is deprecated on recent APIs but is still the only
+    // way to say "this is a notification-class beep" through this constructor.
     private var generator: ToneGenerator? = runCatching {
-        @Suppress("DEPRECATION")
         ToneGenerator(AudioManager.STREAM_NOTIFICATION, VOLUME)
     }.getOrNull()
 

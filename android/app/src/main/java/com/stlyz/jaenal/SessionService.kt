@@ -45,7 +45,13 @@ class SessionService : Service() {
             return START_NOT_STICKY
         }
         startForeground(NOTIFICATION_ID, build(count))
+        running = true
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        running = false
+        super.onDestroy()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -54,7 +60,8 @@ class SessionService : Service() {
     }
 
     private fun ensureChannel() {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val manager =
+            getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -100,16 +107,38 @@ class SessionService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_CLOSE_ALL = "com.stlyz.jaenal.CLOSE_ALL"
 
+        /** True while a notification is holding the process up. */
+        @Volatile
+        private var running = false
+
         /**
-         * Starts, refreshes or stops the service so it matches the registry.
-         * Called after every tab change, so the notification count never lies.
+         * Called when the app leaves the screen. Only then is a foreground
+         * notification worth its space: while the user is typing, the Activity
+         * itself already keeps the process alive.
+         */
+        fun start(context: Context) {
+            if (SessionRegistry.count == 0) return
+            runCatching {
+                val intent = Intent(context, SessionService::class.java)
+                ContextCompat.startForegroundService(context, intent)
+            }
+        }
+
+        /** Drops the notification when the app is on screen again. */
+        fun hide(context: Context) {
+            runCatching { context.stopService(Intent(context, SessionService::class.java)) }
+        }
+
+        /**
+         * Brings the count in line with the registry, or stops the service when
+         * the last session is gone. A no-op while the app is in front, so tab
+         * changes in the foreground never post a notification.
          */
         fun sync(context: Context) {
-            val intent = Intent(context, SessionService::class.java)
-            if (SessionRegistry.count > 0) {
-                runCatching { ContextCompat.startForegroundService(context, intent) }
-            } else {
-                runCatching { context.stopService(intent) }
+            if (SessionRegistry.count == 0) {
+                hide(context)
+            } else if (running) {
+                start(context)
             }
         }
     }

@@ -1191,7 +1191,11 @@ impl Screen {
             self.cur_link = 0;
             return;
         }
-        if let Some(index) = self.links.iter().position(|known| *known == cleaned) {
+        let known = self
+            .links
+            .iter()
+            .position(|known| known.as_str() == cleaned.as_str());
+        if let Some(index) = known {
             self.cur_link = index as u16 + 1;
             return;
         }

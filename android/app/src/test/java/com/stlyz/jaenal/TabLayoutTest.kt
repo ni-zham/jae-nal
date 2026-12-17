@@ -39,6 +39,9 @@ class TabLayoutTest {
     @Test
     fun labels_are_capped_for_the_strip() {
         assertEquals("0123456789abcd", TabLayout.label("0123456789abcdef", "shell 1"))
-        assertEquals("0123456789abcd", TabLayout.label("0123456789abcdef", "shell 1", maxChars = 14))
+        assertEquals(
+            "0123456789abcd",
+            TabLayout.label("0123456789abcdef", "shell 1", maxChars = 14),
+        )
     }
 }

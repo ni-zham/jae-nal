@@ -3,10 +3,16 @@ package com.stlyz.jaenal
 /**
  * Immutable view of one screen update coming from the Rust core.
  *
- * Layout of [data]: 12 header ints then 4 ints per cell (codepoint, fg, bg,
- * attr). Cells already account for the scrollback offset, so the renderer just
- * draws whatever it is given. Codepoints are kept as ints, so characters
- * outside the BMP (emoji, rare CJK) render instead of turning into `?`.
+ * Layout of [data], format version 2: 14 header ints, then 5 ints per cell
+ * (codepoint, fg, bg, attr, link id), then the hyperlink table: one entry per
+ * link of `(utf16 length, units...)`.
+ *
+ * Cells already account for the scrollback offset, so the renderer just draws
+ * whatever it is given. Codepoints are kept as ints, so characters outside the
+ * BMP (emoji, rare CJK) render instead of turning into `?`.
+ *
+ * The format version is checked in [parse]: a decoder and a `.so` from different
+ * commits would otherwise read garbage into the grid with no error anywhere.
  */
 class TerminalSnapshot private constructor(
     val cols: Int,
@@ -21,6 +27,8 @@ class TerminalSnapshot private constructor(
     val titleVersion: Int,
     val mouseFlags: Int,
     val clipboardVersion: Int,
+    val formatVersion: Int,
+    private val linkUris: List<String>,
     private val data: IntArray,
 ) {
 
@@ -29,6 +37,9 @@ class TerminalSnapshot private constructor(
 
     /** The child wants motion while a button is held (`?1002` / `?1003`). */
     val mouseDrag: Boolean get() = mouseFlags and (MOUSE_DRAG or MOUSE_MOVE) != 0
+
+    /** Number of distinct `OSC 8` targets in the table for this frame. */
+    val linkCount: Int get() = linkUris.size
 
     fun codePointAt(x: Int, y: Int): Int {
         val cp = data[HEADER + index(x, y)]
@@ -46,6 +57,19 @@ class TerminalSnapshot private constructor(
     fun bgAt(x: Int, y: Int): Int = data[HEADER + index(x, y) + 2] or OPAQUE
 
     fun attrAt(x: Int, y: Int): Int = data[HEADER + index(x, y) + 3]
+
+    /** 1-based link id of a cell, 0 when the cell is plain text. */
+    fun linkIdAt(x: Int, y: Int): Int {
+        if (linkUris.isEmpty()) return 0
+        return data[HEADER + index(x, y) + 4]
+    }
+
+    /** Target behind [linkIdAt], or null when the id is 0 or unknown. */
+    fun linkUriAt(x: Int, y: Int): String? {
+        val id = linkIdAt(x, y)
+        if (id <= 0) return null
+        return linkUris.getOrNull(id - 1)
+    }
 
     /** Second half of a double-width character: no glyph of its own. */
     fun isWideContinuation(x: Int, y: Int): Boolean = attrAt(x, y) and ATTR_WIDE_CONT != 0
@@ -99,7 +123,7 @@ class TerminalSnapshot private constructor(
 
     fun allText(): String = textIn(0, 0, cols - 1, rows - 1)
 
-    private fun index(x: Int, y: Int): Int = (y * cols + x) * 4
+    private fun index(x: Int, y: Int): Int = (y * cols + x) * CELL
 
     private fun isWordCode(cp: Int): Boolean {
         if (cp in 'a'.code..'z'.code) return true
@@ -110,7 +134,15 @@ class TerminalSnapshot private constructor(
     }
 
     companion object {
-        private const val HEADER = 12
+        /** Header ints before the cell array. */
+        const val HEADER = 14
+
+        /** Ints per cell: codepoint, fg, bg, attr, link id. */
+        const val CELL = 5
+
+        /** Format this decoder understands; the core stamps the same number. */
+        const val FORMAT_VERSION = 2
+
         private val OPAQUE = 0xFF000000.toInt()
 
         const val ATTR_REVERSE = 16
@@ -126,7 +158,23 @@ class TerminalSnapshot private constructor(
             val cols = raw[0]
             val rows = raw[1]
             if (cols <= 0 || rows <= 0) return null
-            if (raw.size < HEADER + cols * rows * 4) return null
+            if (raw.size < HEADER + cols * rows * CELL) return null
+            if (raw[12] != FORMAT_VERSION) return null
+
+            val linkCount = raw[13]
+            val uris = ArrayList<String>(linkCount.coerceIn(0, 64))
+            var cursor = HEADER + cols * rows * CELL
+            for (i in 0 until linkCount) {
+                if (cursor >= raw.size) break
+                val length = raw[cursor]
+                cursor += 1
+                if (length < 0 || cursor + length > raw.size) break
+                val text = StringBuilder(length)
+                for (k in 0 until length) text.append(raw[cursor + k].toChar())
+                uris.add(text.toString())
+                cursor += length
+            }
+
             return TerminalSnapshot(
                 cols = cols,
                 rows = rows,
@@ -140,6 +188,8 @@ class TerminalSnapshot private constructor(
                 titleVersion = raw[9],
                 mouseFlags = raw[10],
                 clipboardVersion = raw[11],
+                formatVersion = raw[12],
+                linkUris = uris,
                 data = raw,
             )
         }

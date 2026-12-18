@@ -5,7 +5,7 @@
 //! root, so it is the default shell. Bundling a full userland (what Termux
 //! does) is out of scope for now.
 
-use std::ffi::{CString, CStr};
+use std::ffi::{CStr, CString};
 use std::io::{Error, ErrorKind};
 use std::os::unix::io::RawFd;
 

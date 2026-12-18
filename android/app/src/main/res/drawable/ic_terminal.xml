@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher and notification icon: a prompt chevron and a cursor bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <path
+        android:fillColor="#101014"
+        android:pathData="M0,0h24v24H0z" />
+
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#86E8DE"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M5,7L9,11L5,15" />
+
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#86E8DE"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M12,15h7" />
+</vector>

@@ -1,12 +1,18 @@
 package com.stlyz.jaenal
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -63,6 +70,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlin.math.roundToInt
@@ -71,14 +82,32 @@ import kotlin.math.roundToInt
 private const val MULTI_TAP_MS = 320L
 
 class MainActivity : ComponentActivity() {
+
+    // Requested once, on first launch: without it Android 13+ hides the
+    // foreground service notification, and that notification is the way back to
+    // a detached session.
+    private val notifications =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        askForNotifications()
         setContent {
             JaenalTheme {
                 TerminalRoute()
             }
         }
+    }
+
+    private fun askForNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return
+        runCatching { notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
     }
 }
 
@@ -99,8 +128,18 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
     val bell by vm.bell.collectAsStateWithLifecycle()
     val title by vm.title.collectAsStateWithLifecycle()
     val clipboard by vm.clipboard.collectAsStateWithLifecycle()
+    val tabs by vm.tabs.collectAsStateWithLifecycle()
+    val activeTab by vm.activeTab.collectAsStateWithLifecycle()
 
     var fontSp by remember { mutableFloatStateOf(prefs.fontSp) }
+    var fontFamily by remember { mutableStateOf(prefs.fontFamily) }
+    var bellSound by remember { mutableStateOf(prefs.bellSound) }
+    // Rebuilt when the setting flips, because the tone generator is a native
+    // handle that has to be released exactly once.
+    val bellPlayer = remember(bellSound) { if (bellSound) BellSound() else null }
+    DisposableEffect(bellPlayer) {
+        onDispose { bellPlayer?.release() }
+    }
     var ctrl by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var lastTapMs by remember { mutableLongStateOf(0L) }
@@ -110,7 +149,10 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(bell) {
-        if (bell > 0) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (bell > 0) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            bellPlayer?.play()
+        }
     }
 
     // A program that runs `printf '\033]52;c;...'` lands here: the native core
@@ -166,7 +208,17 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 tapCount = 0
             }
-            else -> vm.tap(col, row)
+            else -> {
+                // A single tap on a hyperlink opens it; otherwise the tap is a
+                // click for whatever mouse tracking the child asked for. With
+                // tracking on, the click wins so `vim` keeps working.
+                val link = vm.linkAt(col, row)
+                if (link != null && snapshot?.mouseReporting != true) {
+                    openLink(context, link)
+                } else {
+                    vm.tap(col, row)
+                }
+            }
         }
         focusRequester.requestFocus()
     }
@@ -199,6 +251,20 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
             onSettings = { showSettings = true },
         )
 
+        TabStrip(
+            tabs = tabs,
+            activeIndex = activeTab,
+            onSelect = { index ->
+                vm.selectTab(index)
+                focusRequester.requestFocus()
+            },
+            onClose = { index -> vm.closeTab(index) },
+            onNew = {
+                vm.newTab()
+                focusRequester.requestFocus()
+            },
+        )
+
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -207,6 +273,7 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
             TerminalScreen(
                 snapshot = snapshot,
                 fontSp = fontSp,
+                fontFamily = fontFamily,
                 selection = selection,
                 modifier = Modifier.fillMaxSize(),
                 contentDescription = stringResource(
@@ -284,14 +351,40 @@ private fun TerminalRoute(vm: TerminalViewModel = viewModel()) {
     if (showSettings) {
         SettingsDialog(
             fontSp = fontSp,
+            fontFamily = fontFamily,
+            bellSound = bellSound,
             historySize = snapshot?.historySize ?: 0,
             onFontChange = {
                 fontSp = it
                 prefs.fontSp = it
             },
+            onFontFamilyChange = { family ->
+                fontFamily = family
+                prefs.fontFamily = family
+                focusRequester.requestFocus()
+            },
+            onBellChange = { on ->
+                bellSound = on
+                prefs.bellSound = on
+            },
             onClearHistory = vm::clearHistory,
             onDismiss = { showSettings = false },
         )
+    }
+
+    // The notification exists for the time the app is away, not while the user
+    // is typing, so it is started on ON_STOP and dropped on ON_START.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> SessionService.start(context)
+                Lifecycle.Event.ON_START -> SessionService.hide(context)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
@@ -444,6 +537,15 @@ private fun NativeUnavailableScreen() {
     }
 }
 
+/**
+ * Hands a hyperlink to the system chooser. The URI has already been filtered by
+ * [TerminalLinks], so `javascript:` and friends never get here.
+ */
+private fun openLink(context: Context, url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    runCatching { context.startActivity(intent) }
+}
+
 private fun copyText(context: Context, text: String) {
     if (text.isEmpty()) return
     val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
@@ -451,7 +553,8 @@ private fun copyText(context: Context, text: String) {
 }
 
 private fun pasteText(context: Context): String? {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val manager =
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
     val clip = manager.primaryClip ?: return null
     if (clip.itemCount == 0) return null
     val item = clip.getItemAt(0) ?: return null
@@ -477,7 +580,8 @@ private fun HiddenInput(
         onValueChange = { updated ->
             when {
                 updated.length > value.length -> onText(updated.substring(value.length))
-                updated.length < value.length -> repeat(value.length - updated.length) { onBackspace() }
+                updated.length < value.length ->
+                    repeat(value.length - updated.length) { onBackspace() }
             }
             value = ""
         },

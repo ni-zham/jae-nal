@@ -7,7 +7,7 @@ listed is parsed and dropped, never echoed to the screen as garbage.
 
 | Byte | Meaning |
 | --- | --- |
-| `BEL` 0x07 | counts a bell, the UI vibrates once per counter bump |
+| `BEL` 0x07 | counts a bell, the UI vibrates once per counter bump and optionally plays a tone |
 | `BS` 0x08 | cursor left, clears the pending wrap |
 | `HT` 0x09 | next 8-column tab stop |
 | `LF` `VT` `FF` 0x0a-0x0c | line feed, with scrollback capture on the primary screen |
@@ -56,12 +56,23 @@ the same button code with a lowercase `m`.
 | --- | --- |
 | `OSC 0 ; t` | window and icon title |
 | `OSC 2 ; t` | window title |
+| `OSC 8 ; params ; uri` | start a hyperlink on every cell written until the next `OSC 8 ; ;` |
 | `OSC 52 ; c ; base64` | set the system clipboard from base64 text |
 
 Titles are sanitised (control characters stripped, trimmed) and compared before
 the version counter is bumped, so a shell that re-emits the same title on every
 prompt does not repaint the app bar. `OSC 52` read requests (`?`) are ignored, so
 a program cannot pull the clipboard contents out of the app.
+
+`OSC 8` targets are interned per screen (the same URI printed twice reuses one
+id), capped at 64 distinct targets and 512 bytes each; past either limit the text
+still prints but loses its underline. The `params` field (`id=...`) is accepted
+and ignored, because interning already gives every target a stable id. Linked
+cells are underlined and a tap opens them, but only for `http`, `https` and
+`mailto`: `javascript:`, `file:`, `intent:`, `content:` and `data:` targets are
+printed as plain text and never reach the system chooser. With mouse reporting
+enabled the tap is a click for the child instead, so full-screen apps keep
+working.
 
 ## Text
 
@@ -84,8 +95,9 @@ side, so they are never split into surrogate halves.
 
 | Feature | Consequence |
 | --- | --- |
-| `OSC 8` hyperlinks | links print as plain text, not clickable |
 | Soft fonts, sixel, kitty graphics | not supported, images never appear |
+| `OSC 133` prompt marks, `OSC 7` cwd reports | ignored, no shell integration |
+| `OSC 10` / `OSC 11` colour queries | not answered, so programs use their own defaults |
 | `DECSTBM` scroll margins with `CSI ?69` | unsupported, only the top/bottom margins apply |
 | ReGIS, DRCS, double-width lines | ignored |
 

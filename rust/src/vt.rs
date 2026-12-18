@@ -2,7 +2,7 @@
 //!
 //! Scope: enough of the escape-sequence language for an interactive shell
 //! (mksh/bash readline, vim, less, htop): scrollback history, alternate
-//! screen, SGR colour, cursor control. No mouse reporting yet.
+//! screen, SGR colour, cursor control, mouse reporting, OSC 8 hyperlinks.
 
 use std::collections::VecDeque;
 
@@ -86,12 +86,31 @@ const OSC_LIMIT: usize = 1024;
 const MAX_PARAMS: usize = 16;
 const HISTORY_LIMIT: usize = 2000;
 
+/// Snapshot layout the UI layer decodes; bumped when the array shape changes.
+pub const SNAPSHOT_FORMAT_VERSION: u32 = 2;
+
+/// Header words in front of the cell array: 12 mode/geometry ints, the format
+/// version and the number of entries in the trailing hyperlink table.
+pub const SNAPSHOT_HEADER: usize = 14;
+
+/// Ints per cell in a snapshot: codepoint, fg, bg, attr, link id.
+pub const SNAPSHOT_CELL: usize = 5;
+
+/// Longest hyperlink target kept; anything longer is dropped instead of stored.
+const LINK_URI_MAX: usize = 512;
+
+/// Distinct hyperlink targets remembered per screen. Old ones are dropped, and
+/// cells that pointed at them simply lose their underline.
+const LINK_LIMIT: usize = 64;
+
 #[derive(Clone, Copy)]
 pub struct Cell {
     pub ch: char,
     pub fg: u32,
     pub bg: u32,
     pub attr: u8,
+    /// 1-based index into [`Screen::links`], 0 when the cell is not a link.
+    pub link: u16,
 }
 
 impl Cell {
@@ -101,6 +120,7 @@ impl Cell {
             fg: DEFAULT_FG,
             bg,
             attr: 0,
+            link: 0,
         }
     }
 }
@@ -162,6 +182,10 @@ pub struct Screen {
     pending: Vec<u8>,
     clipboard: String,
     clipboard_version: u32,
+    /// Link id applied to newly written cells (`OSC 8`), 0 for plain text.
+    cur_link: u16,
+    /// Hyperlink targets, 1-based so that 0 can mean "not a link".
+    links: Vec<String>,
 }
 
 impl Screen {
@@ -205,13 +229,19 @@ impl Screen {
             pending: Vec::new(),
             clipboard: String::new(),
             clipboard_version: 0,
+            cur_link: 0,
+            links: Vec::new(),
         };
         s.hard_reset();
         s
     }
 
     pub fn cursor(&self) -> (usize, usize, bool) {
-        (self.cx, self.cy, self.cursor_visible && self.scroll_offset == 0)
+        (
+            self.cx,
+            self.cy,
+            self.cursor_visible && self.scroll_offset == 0,
+        )
     }
 
     pub fn scroll_offset(&self) -> usize {
@@ -244,9 +274,14 @@ impl Screen {
 
     /// Serialize the viewport for the UI layer.
     ///
-    /// Layout: `[cols, rows, cursor_visible, cursor_x, cursor_y,
-    /// scroll_offset, history_len, app_cursor, bracketed_paste, title_version,
-    /// mouse_flags, clipboard_version, (codepoint, fg, bg, attr) * cols * rows]`
+    /// Layout (format version 2): `[cols, rows, cursor_visible, cursor_x,
+    /// cursor_y, scroll_offset, history_len, app_cursor, bracketed_paste,
+    /// title_version, mouse_flags, clipboard_version, format_version,
+    /// link_count]`, then `(codepoint, fg, bg, attr, link_id) * cols * rows`,
+    /// then the hyperlink table: `link_count` entries of `(utf16_len, units..)`.
+    ///
+    /// The table is a tail instead of a fixed-size block so that a screen with
+    /// no links costs two ints, not 64 URIs, on every frame.
     pub fn export(&self, out: &mut Vec<i32>) {
         let (cx, cy, visible) = self.cursor();
         out.push(self.cols as i32);
@@ -261,6 +296,8 @@ impl Screen {
         out.push(self.title_version as i32);
         out.push(self.mouse_flags as i32);
         out.push(self.clipboard_version as i32);
+        out.push(SNAPSHOT_FORMAT_VERSION as i32);
+        out.push(self.links.len() as i32);
 
         for y in 0..self.rows {
             for x in 0..self.cols {
@@ -269,6 +306,17 @@ impl Screen {
                 out.push(cell.fg as i32);
                 out.push(cell.bg as i32);
                 out.push(cell.attr as i32);
+                out.push(cell.link as i32);
+            }
+        }
+
+        // UTF-16 units, because the decoder on the other side is Java and its
+        // strings are UTF-16. Encoding to UTF-8 here would need a decoder there.
+        for link in &self.links {
+            let units: Vec<u16> = link.encode_utf16().collect();
+            out.push(units.len() as i32);
+            for unit in units {
+                out.push(unit as i32);
             }
         }
     }
@@ -402,7 +450,7 @@ impl Screen {
         match self.state {
             State::Ground => match b {
                 0x1b => self.state = State::Escape,
-                0x0a | 0x0b | 0x0c => self.linefeed(),
+                0x0a..=0x0c => self.linefeed(),
                 0x0d => {
                     self.cx = 0;
                     self.wrap_pending = false;
@@ -504,10 +552,7 @@ impl Screen {
             self.push_param();
             return;
         }
-        if self.nparams == 0
-            && !self.has_param
-            && matches!(b, b'?' | b'>' | b'<' | b'=')
-        {
+        if self.nparams == 0 && !self.has_param && matches!(b, b'?' | b'>' | b'<' | b'=') {
             self.private = b;
             return;
         }
@@ -820,6 +865,7 @@ impl Screen {
             fg: self.cur_fg,
             bg: self.cur_bg,
             attr: self.cur_attr,
+            link: self.cur_link,
         };
         if width == 2 {
             if let Some(next) = self.cells.get_mut(idx + 1) {
@@ -828,6 +874,7 @@ impl Screen {
                     fg: self.cur_fg,
                     bg: self.cur_bg,
                     attr: self.cur_attr | ATTR_WIDE_CONT,
+                    link: self.cur_link,
                 };
             }
         }
@@ -917,8 +964,10 @@ impl Screen {
             match pulled {
                 Some(row) => {
                     for x in 0..cols {
-                        self.cells[top * cols + x] =
-                            row.get(x).copied().unwrap_or_else(|| Cell::blank(self.cur_bg));
+                        self.cells[top * cols + x] = row
+                            .get(x)
+                            .copied()
+                            .unwrap_or_else(|| Cell::blank(self.cur_bg));
                     }
                 }
                 None => {
@@ -1109,6 +1158,7 @@ impl Screen {
         };
         match kind {
             "0" | "2" => self.set_title(body),
+            "8" => self.set_link(body),
             "52" => self.store_clipboard(body),
             _ => {}
         }
@@ -1123,6 +1173,54 @@ impl Screen {
         self.title.clear();
         self.title.push_str(trimmed);
         self.title_version = self.title_version.wrapping_add(1);
+    }
+
+    /// `OSC 8 ; <params> ; <uri>`, where the params are `key=value` pairs. Only
+    /// `id=` is meaningful for a client and it is not needed here: targets are
+    /// interned, so pointing at the same URI again reuses the same entry.
+    ///
+    /// An empty URI ends the hyperlink, which is how most tools close a run.
+    fn set_link(&mut self, body: &str) {
+        let uri = match body.split_once(';') {
+            Some((_params, uri)) => uri.trim(),
+            None => "",
+        };
+        if uri.is_empty() {
+            self.cur_link = 0;
+            return;
+        }
+        let cleaned: String = uri.chars().filter(|c| !c.is_control()).collect();
+        if cleaned.is_empty() || cleaned.len() > LINK_URI_MAX {
+            self.cur_link = 0;
+            return;
+        }
+        let known = self
+            .links
+            .iter()
+            .position(|known| known.as_str() == cleaned.as_str());
+        if let Some(index) = known {
+            self.cur_link = index as u16 + 1;
+            return;
+        }
+        if self.links.len() >= LINK_LIMIT {
+            // Full table: print the text as plain text rather than reuse an id.
+            self.cur_link = 0;
+            return;
+        }
+        self.links.push(cleaned);
+        self.cur_link = self.links.len() as u16;
+    }
+
+    /// Hyperlink target for a 1-based id, `None` for 0 or an unknown id.
+    pub fn link_uri(&self, id: u16) -> Option<&str> {
+        if id == 0 {
+            return None;
+        }
+        self.links.get(id as usize - 1).map(|uri| uri.as_str())
+    }
+
+    pub fn link_count(&self) -> usize {
+        self.links.len()
     }
 
     /// `OSC 52 ; <selection> ; <base64>`; there is only one clipboard here, so
@@ -1253,6 +1351,8 @@ impl Screen {
         self.app_cursor = false;
         self.bracketed_paste = false;
         self.origin_mode = false;
+        self.cur_link = 0;
+        self.links.clear();
         self.pending.clear();
         self.osc_buf.clear();
         for c in self.cells.iter_mut() {
@@ -1370,7 +1470,9 @@ mod tests {
     fn carriage_return_overwrites() {
         let mut s = Screen::new(10, 2);
         s.feed(b"hello\rbye");
-        assert_eq!(row_text(&s, 0), "beylo");
+        // "hello" written, CR moves the cursor back to column 0, "bye" overwrites the
+        // first three cells: the row reads "byelo".
+        assert_eq!(row_text(&s, 0), "byelo");
     }
 
     #[test]
@@ -1413,7 +1515,7 @@ mod tests {
         assert_eq!(s.scroll_offset(), 1);
         assert_eq!(row_text(&s, 0), "a");
         assert_eq!(row_text(&s, 1), "b");
-        assert_eq!(s.cursor().2, false);
+        assert!(!s.cursor().2);
         s.scroll_by(-1);
         assert_eq!(s.scroll_offset(), 0);
         assert_eq!(row_text(&s, 1), "c");
@@ -1508,7 +1610,7 @@ mod tests {
     fn cursor_hidden() {
         let mut s = Screen::new(10, 2);
         s.feed(b"\x1b[?25l");
-        assert_eq!(s.cursor().2, false);
+        assert!(!s.cursor().2);
     }
 
     #[test]
@@ -1564,7 +1666,7 @@ mod tests {
         s.feed(b"\x1b[?1h\x1b[?2004h");
         let mut out = Vec::new();
         s.export(&mut out);
-        assert_eq!(out.len(), 12 + 3 * 2 * 4);
+        assert_eq!(out.len(), 14 + 3 * 2 * 5);
         assert_eq!(out[0], 3);
         assert_eq!(out[1], 2);
         assert_eq!(out[7], 1);
@@ -1572,6 +1674,8 @@ mod tests {
         assert_eq!(out[9], 0);
         assert_eq!(out[10], 0);
         assert_eq!(out[11], 0);
+        assert_eq!(out[12], SNAPSHOT_FORMAT_VERSION as i32);
+        assert_eq!(out[13], 0);
     }
 
     #[test]
@@ -1620,7 +1724,8 @@ mod tests {
         assert_eq!(s.cursor(), (2, 0, true));
         let mut out = Vec::new();
         s.export(&mut out);
-        let cont = 12 + 4 + 3;
+        // Cell (1, 0) attr word: header, then one cell, then the attr slot.
+        let cont = 14 + 5 + 3;
         assert_eq!(out[cont] & ATTR_WIDE_CONT as i32, ATTR_WIDE_CONT as i32);
         // Overwriting the continuation cell clears the wide character next to it.
         s.feed(b"\x1b[1;2Ha");
@@ -1679,5 +1784,106 @@ mod tests {
         s.feed(b"\x1b[?1006l");
         let legacy = s.encode_mouse(4, 0, 0).unwrap();
         assert_eq!(legacy, vec![0x1b, b'[', b'M', 64, 33, 33]);
+    }
+
+    #[test]
+    fn osc8_marks_the_cells_it_wraps() {
+        let mut s = Screen::new(10, 2);
+        s.feed(b"\x1b]8;;https://example.com\x07link\x1b]8;;\x07 plain");
+        assert_eq!(row_text(&s, 0), "link plain");
+        for x in 0..4 {
+            assert_eq!(s.visible_cell(x, 0).link, 1, "cell {x} should be a link");
+        }
+        assert_eq!(s.visible_cell(4, 0).link, 0, "space closes the run");
+        assert_eq!(s.visible_cell(5, 0).link, 0);
+        assert_eq!(s.link_uri(1), Some("https://example.com"));
+        assert_eq!(s.link_count(), 1);
+    }
+
+    #[test]
+    fn osc8_st_terminator_works_too() {
+        let mut s = Screen::new(8, 1);
+        s.feed(b"\x1b]8;id=7;https://a.example\x1b\\xy\x1b]8;;\x1b\\z");
+        assert_eq!(row_text(&s, 0), "xyz");
+        assert_eq!(s.visible_cell(0, 0).link, 1);
+        assert_eq!(s.visible_cell(1, 0).link, 1);
+        assert_eq!(s.visible_cell(2, 0).link, 0);
+    }
+
+    #[test]
+    fn osc8_targets_are_interned() {
+        let mut s = Screen::new(8, 1);
+        s.feed(b"\x1b]8;;https://a.example\x07a\x1b]8;;\x07");
+        s.feed(b"\x1b]8;;https://b.example\x07b\x1b]8;;\x07");
+        s.feed(b"\x1b]8;;https://a.example\x07c\x1b]8;;\x07");
+        assert_eq!(s.link_count(), 2);
+        assert_eq!(s.visible_cell(0, 0).link, 1);
+        assert_eq!(s.visible_cell(1, 0).link, 2);
+        assert_eq!(s.visible_cell(2, 0).link, 1);
+    }
+
+    #[test]
+    fn osc8_rejects_oversized_and_empty_targets() {
+        let mut s = Screen::new(8, 1);
+        let long = "x".repeat(LINK_URI_MAX + 1);
+        let seq = format!("\x1b]8;;{long}\x07a");
+        s.feed(seq.as_bytes());
+        assert_eq!(s.link_count(), 0);
+        assert_eq!(s.visible_cell(0, 0).link, 0);
+        // A bare `OSC 8 ; ;` is a valid close, not a link to the empty string.
+        s.feed(b"\x1b]8;;\x07b");
+        assert_eq!(s.visible_cell(1, 0).link, 0);
+        assert_eq!(s.link_uri(0), None);
+    }
+
+    #[test]
+    fn osc8_survives_scrolling_into_history() {
+        let mut s = Screen::new(4, 2);
+        s.feed(b"\x1b]8;;https://a.example\x07top\x1b]8;;\x07\r\n");
+        s.feed(b"one\r\ntwo");
+        let mut out = Vec::new();
+        s.export(&mut out);
+        // Header, then two rows of five ints, then the table.
+        assert_eq!(out[12], SNAPSHOT_FORMAT_VERSION as i32);
+        assert_eq!(out[13], 1);
+        // The linked row scrolled off the top, so the live grid has no links.
+        assert_eq!(out[14 + 4], 0);
+        // Scroll back one line: the row from history comes back with its link.
+        s.scroll_by(1);
+        let mut history = Vec::new();
+        s.export(&mut history);
+        assert_eq!(history[14 + 4], 1);
+        assert_eq!(out.len(), 14 + 4 * 2 * 5 + 1 + "https://a.example".len());
+        // Table entry: length, then the UTF-16 units of the target.
+        let table = 14 + 4 * 2 * 5;
+        assert_eq!(out[table] as usize, "https://a.example".len());
+        let uri: String = out[table + 1..]
+            .iter()
+            .map(|word| char::from_u32(*word as u32).unwrap())
+            .collect();
+        assert_eq!(uri, "https://a.example");
+    }
+
+    #[test]
+    fn osc8_resets_on_hard_reset() {
+        let mut s = Screen::new(6, 1);
+        s.feed(b"\x1b]8;;https://a.example\x07a");
+        assert_eq!(s.link_count(), 1);
+        s.feed(b"\x1bc");
+        assert_eq!(s.link_count(), 0);
+        s.feed(b"b");
+        assert_eq!(s.visible_cell(0, 0).link, 0);
+    }
+
+    #[test]
+    fn osc8_link_table_is_capped() {
+        let mut s = Screen::new(4, 1);
+        for i in 0..(LINK_LIMIT + 4) {
+            let seq = format!("\x1b]8;;https://example.com/{i}\x07x\x1b]8;;\x07");
+            s.feed(seq.as_bytes());
+        }
+        assert_eq!(s.link_count(), LINK_LIMIT);
+        // Past the cap the text is still printed, just without a link.
+        assert!(!row_text(&s, 0).is_empty());
     }
 }

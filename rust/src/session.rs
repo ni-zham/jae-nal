@@ -81,9 +81,16 @@ pub fn start(shell: &str, home: &str, cols: u16, rows: u16) -> Result<i64, Strin
                         break;
                     }
                     Ok(n) => {
-                        {
+                        let replies = {
                             let mut screen = session.screen.lock().unwrap();
                             screen.feed(&buf[..n]);
+                            // DSR answers are produced while parsing, so they
+                            // leave on the reader thread that owns the byte order.
+                            screen.take_replies()
+                        };
+                        if !replies.is_empty() {
+                            let mut pty = session.pty.lock().unwrap();
+                            let _ = pty.write_all(&replies);
                         }
                         session.dirty.store(true, Ordering::SeqCst);
                     }
@@ -134,15 +141,32 @@ pub fn mouse(id: i64, kind: i32, col: i32, row: i32) {
         Some(session) => session,
         None => return,
     };
-    let encoded = {
+    let (encoded, app_cursor) = {
         let screen = session.screen.lock().unwrap();
-        screen.encode_mouse(kind as u8, col.max(0) as usize, row.max(0) as usize)
+        (
+            screen.encode_mouse(kind as u8, col.max(0) as usize, row.max(0) as usize),
+            screen.app_cursor(),
+        )
     };
     let payload = match encoded {
         Some(bytes) => bytes,
         None => match kind {
-            2 => b"\x1b[A".to_vec(),
-            3 => b"\x1b[B".to_vec(),
+            // Wheel fallback in a full-screen app has to honour DECCKM, or
+            // `less`/`vim` see the wrong key codes.
+            2 => {
+                if app_cursor {
+                    b"\x1bOA".to_vec()
+                } else {
+                    b"\x1b[A".to_vec()
+                }
+            }
+            3 => {
+                if app_cursor {
+                    b"\x1bOB".to_vec()
+                } else {
+                    b"\x1b[B".to_vec()
+                }
+            }
             _ => return,
         },
     };
@@ -151,6 +175,28 @@ pub fn mouse(id: i64, kind: i32, col: i32, row: i32) {
         let _ = pty.write_all(&payload);
     }
     session.dirty.store(true, Ordering::SeqCst);
+}
+
+/// Text the child wrote with OSC 52, empty when it never did.
+pub fn clipboard(id: i64) -> String {
+    match get(id) {
+        Some(session) => {
+            let screen = session.screen.lock().unwrap();
+            screen.clipboard().to_string()
+        }
+        None => String::new(),
+    }
+}
+
+/// Window title last set through OSC 0 or OSC 2.
+pub fn title(id: i64) -> String {
+    match get(id) {
+        Some(session) => {
+            let screen = session.screen.lock().unwrap();
+            screen.title().to_string()
+        }
+        None => String::new(),
+    }
 }
 
 pub fn bell_count(id: i64) -> i32 {
@@ -214,7 +260,9 @@ pub fn poll(id: i64) -> i32 {
 }
 
 pub fn is_alive(id: i64) -> bool {
-    get(id).map(|s| s.alive.load(Ordering::SeqCst)).unwrap_or(false)
+    get(id)
+        .map(|s| s.alive.load(Ordering::SeqCst))
+        .unwrap_or(false)
 }
 
 pub fn stop(id: i64) {

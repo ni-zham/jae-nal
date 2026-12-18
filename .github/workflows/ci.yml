@@ -76,6 +76,10 @@ jobs:
         with:
           gradle-version: '9.6.0'
 
+      - name: Unit tests
+        working-directory: android
+        run: gradle :app:testDebugUnitTest --stacktrace
+
       - name: Assemble debug APK
         working-directory: android
         run: gradle :app:assembleDebug --stacktrace

@@ -1,4 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">jae-nal</string>
+
+    <string name="action_paste">Paste</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_select_all">All</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_close">Close</string>
+    <string name="action_restart">Restart</string>
+    <string name="action_settings">Settings</string>
+    <string name="action_font_smaller">Smaller font</string>
+    <string name="action_font_larger">Larger font</string>
+
+    <string name="settings_title">Settings</string>
+    <string name="settings_font">Font size: %1$d sp</string>
+    <string name="settings_scrollback">Scrollback: %1$d lines</string>
+    <string name="settings_clear_scrollback">Clear scrollback</string>
+    <string name="settings_font_family">Font family</string>
+    <string name="settings_bell">Bell sound</string>
+
+    <string name="shell_exited">Shell exited</string>
+    <string name="scroll_back_chip">%1$d lines up, back to bottom</string>
+
+    <string name="tab_default">shell %1$d</string>
+    <string name="tab_new">New tab</string>
+    <string name="tab_close">Close tab %1$d</string>
+    <string name="a11y_tabs">Terminal tabs</string>
+
+    <string name="native_missing_title">libjaenal_core.so cannot be loaded</string>
+    <string name="native_missing_body">Rebuild with `cd rust &amp;&amp; ./build-android.sh`, then check that the device ABI exists in rust/target/jniLibs (arm64-v8a on modern phones).</string>
+
+    <string name="a11y_terminal">Terminal screen, %1$d columns by %2$d rows</string>
+
+    <!-- Foreground service that keeps shells alive while the app is away. -->
+    <string name="service_channel">Sessions</string>
+    <string name="service_channel_description">Keeps running shells alive while jae-nal is in the background.</string>
+    <string name="service_title">jae-nal</string>
+    <string name="service_running">%1$d shell running</string>
+    <string name="service_close_all">Close all</string>
 </resources>

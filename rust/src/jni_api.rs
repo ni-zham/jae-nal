@@ -1,17 +1,14 @@
 //! JNI surface. Mirrors `com.stlyz.jaenal.NativeTerminal` (Java, static natives).
 
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jboolean, jint, jintArray, jlong, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jintArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 use crate::session;
-
-const SNAPSHOT_HEADER: usize = 5;
+use crate::vt::{SNAPSHOT_CELL, SNAPSHOT_HEADER};
 
 fn read_string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> String {
-    env.get_string(value)
-        .map(|s| String::from(s))
-        .unwrap_or_default()
+    env.get_string(value).map(String::from).unwrap_or_default()
 }
 
 #[no_mangle]
@@ -48,7 +45,7 @@ pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeStop<'l>(
 
 #[no_mangle]
 pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeWrite<'l>(
-    mut env: JNIEnv<'l>,
+    env: JNIEnv<'l>,
     _class: JClass<'l>,
     id: jlong,
     data: JByteArray<'l>,
@@ -112,6 +109,32 @@ pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeMouse<'l>(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeTitle<'l>(
+    env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: jlong,
+) -> jstring {
+    let title = session::title(id);
+    match env.new_string(title) {
+        Ok(value) => value.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeClipboard<'l>(
+    env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: jlong,
+) -> jstring {
+    let text = session::clipboard(id);
+    match env.new_string(text) {
+        Ok(value) => value.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeBellCount<'l>(
     _env: JNIEnv<'l>,
     _class: JClass<'l>,
@@ -153,7 +176,7 @@ pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeIsAlive<'l>(
 
 #[no_mangle]
 pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeSnapshot<'l>(
-    mut env: JNIEnv<'l>,
+    env: JNIEnv<'l>,
     _class: JClass<'l>,
     id: jlong,
 ) -> jintArray {
@@ -165,7 +188,8 @@ pub extern "system" fn Java_com_stlyz_jaenal_NativeTerminal_nativeSnapshot<'l>(
     let mut out: Vec<jint> = Vec::new();
     {
         let screen = session.screen.lock().unwrap();
-        let capacity = SNAPSHOT_HEADER + screen.cols * screen.rows * 4;
+        // Header, one word per cell slot, plus room for the link table.
+        let capacity = SNAPSHOT_HEADER + screen.cols * screen.rows * SNAPSHOT_CELL + 256;
         out.reserve(capacity);
         screen.export(&mut out);
     }

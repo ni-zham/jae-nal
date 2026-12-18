@@ -7,11 +7,16 @@ android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
+android/keystore.properties
 android/.idea/
 android/captures/
 *.iml
 *.apk
 *.aab
+
+# signing material
+*.jks
+*.keystore
 
 # misc
 .DS_Store

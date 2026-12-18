@@ -55,6 +55,18 @@ public final class NativeTerminal {
     /** Monotonic BEL counter, -1 for an unknown session. */
     public static native int nativeBellCount(long sessionId);
 
+    /**
+     * Window title set by the child through OSC 0 or OSC 2, or an empty string.
+     * Only call this when the snapshot's title version changed.
+     */
+    public static native String nativeTitle(long sessionId);
+
+    /**
+     * Text the child copied with OSC 52, or an empty string. Only call this when
+     * the snapshot's clipboard version changed.
+     */
+    public static native String nativeClipboard(long sessionId);
+
     /** Propagates a new grid size to the PTY (SIGWINCH). */
     public static native void nativeResize(long sessionId, int cols, int rows);
 

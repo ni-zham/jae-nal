@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">jae-nal</string>
+
+    <string name="action_paste">Tempel</string>
+    <string name="action_copy">Salin</string>
+    <string name="action_select_all">Semua</string>
+    <string name="action_cancel">Batal</string>
+    <string name="action_close">Tutup</string>
+    <string name="action_restart">Jalankan ulang</string>
+    <string name="action_settings">Pengaturan</string>
+    <string name="action_font_smaller">Perkecil huruf</string>
+    <string name="action_font_larger">Perbesar huruf</string>
+
+    <string name="settings_title">Pengaturan</string>
+    <string name="settings_font">Ukuran huruf: %1$d sp</string>
+    <string name="settings_scrollback">Scrollback: %1$d baris</string>
+    <string name="settings_clear_scrollback">Bersihkan scrollback</string>
+    <string name="settings_font_family">Jenis huruf</string>
+    <string name="settings_bell">Suara bel</string>
+
+    <string name="shell_exited">Shell keluar</string>
+    <string name="scroll_back_chip">%1$d baris ke atas, kembali ke bawah</string>
+
+    <string name="tab_default">shell %1$d</string>
+    <string name="tab_new">Tab baru</string>
+    <string name="tab_close">Tutup tab %1$d</string>
+    <string name="a11y_tabs">Tab terminal</string>
+
+    <string name="native_missing_title">libjaenal_core.so tidak bisa dimuat</string>
+    <string name="native_missing_body">Build ulang dengan `cd rust &amp;&amp; ./build-android.sh`, lalu pastikan ABI perangkat ada di rust/target/jniLibs (arm64-v8a untuk HP modern).</string>
+
+    <string name="a11y_terminal">Layar terminal, %1$d kolom kali %2$d baris</string>
+
+    <!-- Layanan latar depan yang menjaga shell tetap hidup. -->
+    <string name="service_channel">Sesi</string>
+    <string name="service_channel_description">Menjaga shell tetap hidup saat jae-nal ada di latar belakang.</string>
+    <string name="service_title">jae-nal</string>
+    <string name="service_running">%1$d shell berjalan</string>
+    <string name="service_close_all">Tutup semua</string>
+</resources>

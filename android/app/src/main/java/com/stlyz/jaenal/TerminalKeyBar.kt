@@ -32,6 +32,8 @@ data class KeySpec(
     val label: String,
     val sequence: String,
     val toggle: Boolean = false,
+    /** Sequence used instead when the child enabled DECCKM (`?1h`). */
+    val appCursorSequence: String? = null,
 )
 
 /** Keys a soft keyboard cannot send on its own. */
@@ -40,10 +42,10 @@ val DEFAULT_KEYS = listOf(
     KeySpec("TAB", "\t"),
     KeySpec("CTRL", "", toggle = true),
     KeySpec("^C", "\u0003"),
-    KeySpec("←", "\u001b[D"),
-    KeySpec("→", "\u001b[C"),
-    KeySpec("↑", "\u001b[A"),
-    KeySpec("↓", "\u001b[B"),
+    KeySpec("←", "\u001b[D", appCursorSequence = "\u001bOD"),
+    KeySpec("→", "\u001b[C", appCursorSequence = "\u001bOC"),
+    KeySpec("↑", "\u001b[A", appCursorSequence = "\u001bOA"),
+    KeySpec("↓", "\u001b[B", appCursorSequence = "\u001bOB"),
     KeySpec("/", "/"),
     KeySpec("-", "-"),
     KeySpec("|", "|"),

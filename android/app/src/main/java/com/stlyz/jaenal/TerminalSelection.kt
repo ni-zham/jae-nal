@@ -20,7 +20,8 @@ data class TerminalSelection(
 
     companion object {
         fun of(anchorCol: Int, anchorRow: Int, cursorCol: Int, cursorRow: Int): TerminalSelection {
-            val anchorFirst = anchorRow < cursorRow || (anchorRow == cursorRow && anchorCol <= cursorCol)
+            val anchorFirst =
+                anchorRow < cursorRow || (anchorRow == cursorRow && anchorCol <= cursorCol)
             return if (anchorFirst) {
                 TerminalSelection(anchorCol, anchorRow, cursorCol, cursorRow)
             } else {

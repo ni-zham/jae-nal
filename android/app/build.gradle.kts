@@ -13,6 +13,7 @@ val appVersionName = (findProperty("versionName") as String?)?.takeIf { it.isNot
 android {
     namespace = "com.stlyz.jaenal"
     compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         applicationId = "com.stlyz.jaenal"

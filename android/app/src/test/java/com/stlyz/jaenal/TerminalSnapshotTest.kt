@@ -45,11 +45,11 @@ class TerminalSnapshotTest {
         data[10] = mouseFlags
         data[11] = clipboardVersion
         data[12] = TerminalSnapshot.FORMAT_VERSION
-        data[13] = 0
+        data[13] = 0 // link count
         for (y in 0 until rows) {
             for (x in 0 until cols) {
                 val i = header + (y * cols + x) * cell
-                data[i] = if (text != null) ' ' else 'a'.code + y
+                data[i] = if (text != null) ' '.code else 'a'.code + y
                 data[i + 1] = 0xFFFFFF
                 data[i + 2] = 0x000000
                 data[i + 3] = 0
@@ -79,7 +79,7 @@ class TerminalSnapshotTest {
     ): IntArray {
         val data = grid(cols, rows, text = text)
         data[header + (y * cols + x) * cell + 4] = 1
-        data[13] = 1
+        data[13] = 1 // link count
         val tail = data.copyOf(data.size + 1 + uri.length)
         tail[data.size] = uri.length
         for (i in uri.indices) tail[data.size + 1 + i] = uri[i].code
@@ -147,7 +147,7 @@ class TerminalSnapshotTest {
     @Test
     fun word_range_covers_paths_and_identifiers() {
         val snap = TerminalSnapshot.parse(grid(20, 1, text = "ls /data/local/tmp"))!!
-        assertEquals(3..16, snap.wordRangeAt(8, 0))
+        assertEquals(3..17, snap.wordRangeAt(8, 0))
         assertEquals(0..1, snap.wordRangeAt(0, 0))
         // A space is its own single-cell selection.
         assertEquals(2..2, snap.wordRangeAt(2, 0))

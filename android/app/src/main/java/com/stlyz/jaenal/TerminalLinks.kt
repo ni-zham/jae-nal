@@ -24,6 +24,9 @@ object TerminalLinks {
         val uri = raw.trim()
         if (uri.isEmpty() || uri.length > MAX_LENGTH) return null
         if (uri.any { it.isWhitespace() || it.isISOControl() }) return null
+        // Surrounding whitespace is trimmed above; trailing/leading
+        // control characters must still be refused before the trim hides them.
+        if (raw.any { it.isISOControl() }) return null
         val scheme = uri.substringBefore(':', missingDelimiterValue = "").lowercase()
         if (scheme.isEmpty() || scheme !in ALLOWED) return null
         // "http:" alone has no host and would open an empty browser tab.

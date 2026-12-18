@@ -237,7 +237,11 @@ impl Screen {
     }
 
     pub fn cursor(&self) -> (usize, usize, bool) {
-        (self.cx, self.cy, self.cursor_visible && self.scroll_offset == 0)
+        (
+            self.cx,
+            self.cy,
+            self.cursor_visible && self.scroll_offset == 0,
+        )
     }
 
     pub fn scroll_offset(&self) -> usize {
@@ -446,7 +450,7 @@ impl Screen {
         match self.state {
             State::Ground => match b {
                 0x1b => self.state = State::Escape,
-                0x0a | 0x0b | 0x0c => self.linefeed(),
+                0x0a..=0x0c => self.linefeed(),
                 0x0d => {
                     self.cx = 0;
                     self.wrap_pending = false;
@@ -548,10 +552,7 @@ impl Screen {
             self.push_param();
             return;
         }
-        if self.nparams == 0
-            && !self.has_param
-            && matches!(b, b'?' | b'>' | b'<' | b'=')
-        {
+        if self.nparams == 0 && !self.has_param && matches!(b, b'?' | b'>' | b'<' | b'=') {
             self.private = b;
             return;
         }
@@ -963,8 +964,10 @@ impl Screen {
             match pulled {
                 Some(row) => {
                     for x in 0..cols {
-                        self.cells[top * cols + x] =
-                            row.get(x).copied().unwrap_or_else(|| Cell::blank(self.cur_bg));
+                        self.cells[top * cols + x] = row
+                            .get(x)
+                            .copied()
+                            .unwrap_or_else(|| Cell::blank(self.cur_bg));
                     }
                 }
                 None => {
@@ -1467,7 +1470,9 @@ mod tests {
     fn carriage_return_overwrites() {
         let mut s = Screen::new(10, 2);
         s.feed(b"hello\rbye");
-        assert_eq!(row_text(&s, 0), "beylo");
+        // "hello" written, CR moves the cursor back to column 0, "bye" overwrites the
+        // first three cells: the row reads "byelo".
+        assert_eq!(row_text(&s, 0), "byelo");
     }
 
     #[test]
@@ -1510,7 +1515,7 @@ mod tests {
         assert_eq!(s.scroll_offset(), 1);
         assert_eq!(row_text(&s, 0), "a");
         assert_eq!(row_text(&s, 1), "b");
-        assert_eq!(s.cursor().2, false);
+        assert!(!s.cursor().2);
         s.scroll_by(-1);
         assert_eq!(s.scroll_offset(), 0);
         assert_eq!(row_text(&s, 1), "c");
@@ -1605,7 +1610,7 @@ mod tests {
     fn cursor_hidden() {
         let mut s = Screen::new(10, 2);
         s.feed(b"\x1b[?25l");
-        assert_eq!(s.cursor().2, false);
+        assert!(!s.cursor().2);
     }
 
     #[test]

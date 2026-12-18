@@ -159,7 +159,7 @@ class TerminalSnapshot private constructor(
             val rows = raw[1]
             if (cols <= 0 || rows <= 0) return null
             if (raw.size < HEADER + cols * rows * CELL) return null
-            if (raw[13] != FORMAT_VERSION) return null
+            if (raw[12] != FORMAT_VERSION) return null
 
             val linkCount = raw[13]
             val uris = ArrayList<String>(linkCount.coerceIn(0, 64))

@@ -33,6 +33,7 @@ import kotlin.math.abs
 private val SURFACE = 0xFF101014.toInt()
 private val DEFAULT_FG = 0xFFD4D4D4.toInt()
 private val SELECTION = 0xFF2E7D74.toInt()
+private val LINK_UNDERLINE = 0xFF86E8DE.toInt()
 
 /** Smallest release velocity (px/ms) that still counts as a fling. */
 private const val MIN_FLING = 0.15f
@@ -61,6 +62,7 @@ fun TerminalScreen(
     snapshot: TerminalSnapshot?,
     fontSp: Float,
     selection: TerminalSelection?,
+    fontFamily: String = TerminalFonts.DEFAULT,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
     forwardDrag: Boolean = false,
@@ -81,11 +83,18 @@ fun TerminalScreen(
             isAntiAlias = true
         }
     }
-    val cellWidth = remember(textPx) {
+    // The measured cell comes from the resolved face, so picking a family that
+    // turned out to be proportional silently falls back instead of breaking the
+    // grid (see TerminalFonts.resolve).
+    val cellWidth = remember(textPx, fontFamily) {
+        paint.typeface = TerminalFonts.resolve(fontFamily, textPx)
         paint.textSize = textPx
         paint.measureText("M")
     }
-    val cellHeight = remember(textPx) {
+    val cellHeight = remember(textPx, fontFamily) {
+        // Line height depends on the face as well, so the family is a key here
+        // too; otherwise switching fonts keeps the old rows on screen.
+        paint.typeface = TerminalFonts.resolve(fontFamily, textPx)
         paint.textSize = textPx
         val metrics = paint.fontMetrics
         (metrics.descent - metrics.ascent) * LINE_SPACING
@@ -288,6 +297,7 @@ fun TerminalScreen(
 
                 val fg = snap.fgAt(x, y)
                 val bg = snap.bgAt(x, y)
+                val linkId = snap.linkIdAt(x, y)
                 val text = StringBuilder()
                 text.appendCodePoint(snap.codePointAt(x, y))
 
@@ -301,6 +311,8 @@ fun TerminalScreen(
                     if (rawNext != rawAttr || snap.fgAt(end, y) != fg || snap.bgAt(end, y) != bg) {
                         break
                     }
+                    // A hyperlink is drawn per run, so the run has to end with it.
+                    if (snap.linkIdAt(end, y) != linkId) break
                     text.appendCodePoint(snap.codePointAt(end, y))
                     end++
                 }
@@ -319,6 +331,18 @@ fun TerminalScreen(
 
                 paint.color = fgColor
                 canvas.drawText(text, 0, text.length, x * cw, y * ch + baselineOffset, paint)
+
+                if (linkId != 0) {
+                    // Underline, not colour: the child already chose the colours
+                    // and a hyperlink should not repaint them.
+                    val lineY = y * ch + baselineOffset + 2f
+                    drawLine(
+                        color = Color(LINK_UNDERLINE),
+                        start = Offset(x * cw, lineY),
+                        end = Offset(end * cw, lineY),
+                        strokeWidth = 1f,
+                    )
+                }
                 x = end
             }
         }

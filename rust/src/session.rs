@@ -260,7 +260,9 @@ pub fn poll(id: i64) -> i32 {
 }
 
 pub fn is_alive(id: i64) -> bool {
-    get(id).map(|s| s.alive.load(Ordering::SeqCst)).unwrap_or(false)
+    get(id)
+        .map(|s| s.alive.load(Ordering::SeqCst))
+        .unwrap_or(false)
 }
 
 pub fn stop(id: i64) {

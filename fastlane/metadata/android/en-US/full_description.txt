@@ -1,0 +1,28 @@
+jae-nal is a terminal emulator for Android, small enough to read in one sitting.
+
+The screen model is written in Rust: a VT parser with scrollback, the alternate
+screen, 256 colour and truecolour SGR, double-width and combining characters,
+mouse reporting (X10, SGR, drag and hover), bracketed paste, OSC 0/2 titles, OSC
+52 clipboard writes and OSC 8 hyperlinks. The UI is Kotlin and Jetpack Compose,
+with a hand-drawn cell grid so a fling through a thousand lines of scrollback
+does not rebuild a thousand text nodes.
+
+What it does:
+
+- Multiple sessions, one tab each, all of them alive at the same time
+- Drag to scroll the scrollback, pinch to change the font size
+- Long press or double tap to select, then copy or paste
+- An extra key bar with Esc, Tab, arrows and Ctrl
+- A foreground service, so a tab survives leaving the app
+- Dark theme, monospace families, and an optional audible bell
+
+What it does not do:
+
+- No bundled userland. The shell is /system/bin/sh, so there is no ls flag
+  soup, no git, no package manager. A full userland means shipping your own
+  bootstrap, which is a different project.
+- No SSH client, no tmux integration, no split view.
+- Sessions do not survive a reboot or a killed process.
+
+Free software under the MIT licence. Source, issues and release notes:
+https://github.com/ni-zham/jae-nal

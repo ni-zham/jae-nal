@@ -36,6 +36,9 @@ gradle :app:connectedDebugAndroidTest  # Compose tests, needs a device
 - **Kotlin**: public composables take a `modifier` first-ish and default every
   callback, so previews stay easy.
 - **Commits**: imperative subject, one logical change, body explains the *why*.
+- **Scripts stay executable**: `rust/build-android.sh` is run by CI and by
+  `preBuild`, so keep its mode at `100755`. The GitHub API drops the bit, which
+  is why it is set with `git update-index --chmod=+x` rather than by a re-upload.
 - **Snapshot format**: any change to the `int[]` layout is a breaking change for
   both sides. Update `Screen::export` in `rust/src/vt.rs`,
   `TerminalSnapshot.parse`, `docs/ARCHITECTURE.md` and the README table in the

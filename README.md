@@ -194,7 +194,7 @@ workflow does:
 gradle :app:assembleRelease -PversionCode=57 -PversionName=0.3.0
 ```
 
-> The Gradle wrapper JAR is not committed yet. Run `gradle wrapper --gradle-version 9.6.0`
+> The Gradle wrapper JAR is not committed yet. Run `gradle wrapper --gradle-version 9.9.4`
 > once in `android/` to get `./gradlew`; CI uses `gradle/actions/setup-gradle` instead.
 
 ```bash

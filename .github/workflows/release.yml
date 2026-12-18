@@ -46,7 +46,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '9.6.0'
+          gradle-version: '9.9.4'
 
       - name: Restore signing key
         id: signing

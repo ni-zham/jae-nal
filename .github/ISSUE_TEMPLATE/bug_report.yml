@@ -1,0 +1,51 @@
+name: Bug report
+description: Something renders wrong, crashes, or does not respond
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. A terminal bug is almost always reproducible with
+        one command, so please include the exact command and what it printed.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `htop`
+        2. Drag on the CPU meter
+        3. The screen jumps back one line
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: jae-nal version
+      description: Settings shows it, or use the APK name / commit sha
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and Android version
+      placeholder: Pixel 8, Android 16, arm64-v8a
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output of `adb logcat -s JaenalCore` or the crash stack
+      render: shell
+  - type: checkboxes
+    id: native
+    attributes:
+      label: Native library
+      options:
+        - label: The app showed "libjaenal_core.so tidak bisa dimuat"

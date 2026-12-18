@@ -84,7 +84,7 @@ jobs:
         working-directory: android
         run: gradle :app:assembleDebug --stacktrace
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: success()
         with:
           name: jae-nal-debug-apk
